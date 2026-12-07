@@ -4,7 +4,7 @@ A security proxy that sits between an AI agent and its MCP tools and blocks tool
 calls that were triggered by instructions hidden in untrusted content (emails,
 files, retrieved documents).
 
-**Status:** Phase 2 done: pass-through proxy with tracing, +0.09 ms p95 overhead. See [docs/PHASE2.md](docs/PHASE2.md).
+**Status:** Phase 3 done: recorder, replay and benchmark harness with AgentDojo banking. No-defense baseline: 35% attack success (44% when the attack reaches the model). Replaying 175 recorded cases through ToolWall takes 1.5 s instead of ~2 h. See [docs/PHASE3.md](docs/PHASE3.md).
 
 ## Layout
 
@@ -32,3 +32,11 @@ Phoenix UI: http://localhost:6006
 
 $0. Open-source or free-to-self-host components, plus no-card free tiers only.
 See [docs/COSTS.md](docs/COSTS.md).
+
+## Third-party models
+
+The injection classifier (Phase 4) is Meta's **Llama Prompt Guard 2 (86M)**, downloaded
+separately from Hugging Face (gated; not included in this repository).
+**Built with Llama.** Llama 4 is licensed under the Llama 4 Community License,
+Copyright © Meta Platforms, Inc. All Rights Reserved.
+

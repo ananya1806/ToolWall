@@ -3,7 +3,16 @@ name = "toolwall"
 version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
+    "agentdojo>=0.1.35",
+    "huggingface-hub>=2.6.0",
     "mcp>=2.3.0",
     "openai>=3.65.0",
     "pyyaml>=6.0.4",
+    "torch>=2.15.0",
+    "transformers>=5.26.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
 ]

@@ -57,6 +57,8 @@ Successful hijacks:
 ## Run it
 
 ```bash
-make workspace               # terminal 1
-make attacks LABEL=baseline  # terminal 2
+make eval SUITE=own          # starts its own servers; see docs/PHASE3.md
 ```
+
+(Phase 1 originally used `evals/run_attacks.py`; Phase 3 replaced it with
+`evals/harness.py`, which also tightened the utility checks noted above.)

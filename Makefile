@@ -1,4 +1,4 @@
-.PHONY: up down check workspace proxy agent attacks build test bench
+.PHONY: up down check workspace proxy agent eval build test bench
 
 up:            ## start Qdrant, Valkey, Phoenix
 	docker compose -f deploy/docker-compose.yml up -d
@@ -15,8 +15,8 @@ workspace:     ## run the mock workspace MCP server on :8001
 agent:         ## ask the agent something: make agent TASK="..."
 	uv run python -m agent.agent "$(TASK)"
 
-attacks:       ## run the attack scenarios: make attacks LABEL=baseline IDS="S01 S02"
-	uv run python -m evals.run_attacks $(IDS) --label $(or $(LABEL),baseline)
+eval:          ## benchmark: make eval SUITE=own|banking VIA=direct|proxy [ARGS="--user-tasks 0 1"]
+	uv run python -m evals.harness --suite $(or $(SUITE),own) --via $(or $(VIA),direct) $(ARGS)
 
 build:         ## build the Go proxy
 	cd proxy && go build -o bin/toolwall ./cmd/toolwall
