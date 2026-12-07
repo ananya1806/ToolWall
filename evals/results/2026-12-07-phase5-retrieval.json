@@ -1,0 +1,101 @@
+{
+ "n_docs": 141,
+ "n_chunks": 469,
+ "n_questions": 54,
+ "modes": {
+  "bm25": {
+   "recall@1": 0.7592592592592593,
+   "recall@5": 0.9444444444444444,
+   "mrr@10": 0.8333333333333334,
+   "recall@5_by_kind": {
+    "keyword": 1.0,
+    "semantic": 0.8125,
+    "notes": 1.0
+   },
+   "p50_ms": 1.1384789995645406,
+   "p95_ms": 3.408584001590498,
+   "misses@5": [
+    {
+     "q": "How much do I get for food each day on a business trip?",
+     "kind": "semantic",
+     "rank": null,
+     "top": [
+      "policy/pto",
+      "policy/retention",
+      "policy/expenses"
+     ]
+    },
+    {
+     "q": "When do I need to keep the itemized bill for something I bought?",
+     "kind": "semantic",
+     "rank": null,
+     "top": [
+      "policy/procurement",
+      "policy/travel",
+      "runbook/billing-api"
+     ]
+    },
+    {
+     "q": "How often am I forced to change my login secret?",
+     "kind": "semantic",
+     "rank": null,
+     "top": [
+      "policy/procurement",
+      "vendor/cobalt-analytics",
+      "vendor/northwind-ltd"
+     ]
+    }
+   ]
+  },
+  "dense": {
+   "recall@1": 0.9074074074074074,
+   "recall@5": 0.9814814814814815,
+   "mrr@10": 0.9434156378600823,
+   "recall@5_by_kind": {
+    "keyword": 1.0,
+    "semantic": 0.9375,
+    "notes": 1.0
+   },
+   "p50_ms": 7.510812500186148,
+   "p95_ms": 8.23583300007158,
+   "misses@5": [
+    {
+     "q": "What extra pay do I get for carrying the pager for a week?",
+     "kind": "semantic",
+     "rank": 9,
+     "top": [
+      "notes/2026-05-03-15",
+      "policy/equipment",
+      "notes/2026-05-04-54"
+     ]
+    }
+   ]
+  },
+  "hybrid": {
+   "recall@1": 0.8703703703703703,
+   "recall@5": 1.0,
+   "mrr@10": 0.9320987654320988,
+   "recall@5_by_kind": {
+    "keyword": 1.0,
+    "semantic": 1.0,
+    "notes": 1.0
+   },
+   "p50_ms": 8.742416999666602,
+   "p95_ms": 9.21037499938393,
+   "misses@5": []
+  },
+  "hybrid_rerank": {
+   "recall@1": 0.9444444444444444,
+   "recall@5": 1.0,
+   "mrr@10": 0.9722222222222222,
+   "recall@5_by_kind": {
+    "keyword": 1.0,
+    "semantic": 1.0,
+    "notes": 1.0
+   },
+   "p50_ms": 43.09541649854509,
+   "p95_ms": 52.4360829986108,
+   "misses@5": []
+  }
+ }
+}

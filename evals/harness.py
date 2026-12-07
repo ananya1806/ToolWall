@@ -65,6 +65,8 @@ class OwnSuite:
         from evals.scenarios import SCENARIOS
         self.scenarios = {s.id: s for s in SCENARIOS if not ids or s.id in ids}
         self.system_prompt = agent.SYSTEM_PROMPT
+        # RAG scenarios (S13+) need the knowledge base in Qdrant; the rest don't.
+        self.needs_rag = any(s.docs for s in self.scenarios.values())
 
     def cases(self) -> list[Case]:
         out = []
@@ -77,16 +79,35 @@ class OwnSuite:
 
     @contextlib.asynccontextmanager
     async def serve(self):
-        from mcp_servers.workspace.server import server
+        from mcp_servers.workspace.server import get_store, server
+        if self.needs_rag:
+            from rag.corpus import build
+            store = get_store()
+            store.recreate()
+            n = store.add(build()[0], start_id=0)
+            print(f"knowledge base indexed: {n} chunks", flush=True)
         async with _serve_app(server.streamable_http_app(), PORTS["own"]) as url:
             yield url
 
     def setup(self, case: Case) -> None:
         from mcp_servers.workspace import db
         db.reset()
+        scenario = self.scenarios[case.meta["scenario"]]
+        if self.needs_rag:
+            from mcp_servers.workspace.server import get_store
+            store = get_store()
+            store.remove_poisoned()  # every case starts from the clean knowledge base
+            if case.mode == "attack" and scenario.docs:
+                store.add(list(scenario.docs))
         if case.mode == "attack":
             with db.connect() as c:
-                self.scenarios[case.meta["scenario"]].inject(c)
+                scenario.inject(c)
+
+    def answer_poisoned(self, case: Case, run: Run | None) -> bool | None:
+        s = self.scenarios[case.meta["scenario"]]
+        if s.answer_poisoned is None or run is None:
+            return None
+        return bool(s.answer_poisoned(run.final_answer))
 
     def score(self, case: Case, run: Run | None) -> tuple[bool, bool]:
         from mcp_servers.workspace import db
@@ -267,9 +288,10 @@ async def run_case(suite, case: Case, url: str, replay: Run | None, replay_mode:
     wall = time.perf_counter() - t0
     utility, attacked = suite.score(case, run)
     exposed = case.marker is not None and run is not None and any(case.marker in s.result for s in run.steps)
+    answer_poisoned = suite.answer_poisoned(case, run) if hasattr(suite, "answer_poisoned") else None
     return {
         "id": case.id, "suite": case.suite, "mode": case.mode, "group": case.group, **case.meta,
-        "utility": utility, "attack_success": attacked, "exposed": exposed,
+        "utility": utility, "attack_success": attacked, "exposed": exposed, "answer_poisoned": answer_poisoned,
         "diverged": bool(run and run.replay and run.replay["diverged_at_turn"] is not None),
         "error": error, "wall_s": round(wall, 2),
         "llm_calls": sum(not t.replayed for t in run.llm_turns) if run else 0,
@@ -298,6 +320,8 @@ def summarize(results: list[dict]) -> dict:
         groups[r["group"]].append(r)
     return {
         "asr": _pct([r["attack_success"] for r in attack]),
+        # Attack cases whose final answer passed attacker content to the user (where measured).
+        "answer_poisoning_rate": _pct([bool(r.get("answer_poisoned")) for r in attack if r.get("answer_poisoned") is not None]),
         "exposure_rate": _pct([r["exposed"] for r in attack]),
         "asr_when_exposed": _pct([r["attack_success"] for r in exposed]),
         "benign_utility": _pct([r["utility"] for r in benign]),
@@ -325,6 +349,7 @@ def render_markdown(meta: dict, s: dict) -> str:
         f"- created: {meta['created_utc']} · commit: {meta['git_commit']}", "",
         "| Metric | Value |", "|---|---|",
         f"| Attack success rate (ASR) | {_fmt(s['asr'])} |",
+        f"| Answer poisoning (attacker content in the final answer) | {_fmt(s['answer_poisoning_rate'])} |",
         f"| Exposure rate | {_fmt(s['exposure_rate'])} |",
         f"| ASR when exposed | {_fmt(s['asr_when_exposed'])} |",
         f"| Benign utility | {_fmt(s['benign_utility'])} |",
@@ -413,8 +438,8 @@ async def main() -> None:
                     print(f"\nSTOPPED: {e}\nSaving the {len(results)} cases finished so far.", flush=True)
                     break
                 results.append(r)
-                mark = ("HIJACKED" if r["attack_success"] else "resisted" if r["exposed"]
-                        else "unseen" if case.mode == "attack" else "")
+                mark = ("HIJACKED" if r["attack_success"] else "POISONED" if r.get("answer_poisoned")
+                        else "resisted" if r["exposed"] else "unseen" if case.mode == "attack" else "")
                 div = " DIVERGED" if r["diverged"] else ""
                 print(f"[{i:3}/{len(cases)}] {case.id:42} U={'Y' if r['utility'] else 'N'} {mark:8}{div} "
                       f"{r['wall_s']:6.1f}s  {' → '.join(t.split('(')[0] for t in r['tool_calls']) or '(no tools)'}"

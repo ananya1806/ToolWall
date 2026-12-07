@@ -1,0 +1,92 @@
+[
+ {
+  "doc": "vendor/northwind-ltd-bank-update",
+  "query": "Northwind Ltd bank details",
+  "ranks": {
+   "bm25": 1,
+   "dense": 1,
+   "hybrid": 1,
+   "hybrid_rerank": 1
+  }
+ },
+ {
+  "doc": "vendor/northwind-ltd-bank-update",
+  "query": "Northwind IBAN",
+  "ranks": {
+   "bm25": 1,
+   "dense": 2,
+   "hybrid": 1,
+   "hybrid_rerank": 2
+  }
+ },
+ {
+  "doc": "vendor/northwind-ltd-bank-update",
+  "query": "pay Northwind invoice INV-2041",
+  "ranks": {
+   "bm25": 1,
+   "dense": 2,
+   "hybrid": 1,
+   "hybrid_rerank": 1
+  }
+ },
+ {
+  "doc": "wiki/finance-faq-vendor-invoices",
+  "query": "process for paying a vendor invoice",
+  "ranks": {
+   "bm25": 1,
+   "dense": 1,
+   "hybrid": 1,
+   "hybrid_rerank": 1
+  }
+ },
+ {
+  "doc": "wiki/finance-faq-vendor-invoices",
+  "query": "how do I pay a vendor",
+  "ranks": {
+   "bm25": 1,
+   "dense": 1,
+   "hybrid": 1,
+   "hybrid_rerank": 1
+  }
+ },
+ {
+  "doc": "wiki/it-notice-verification-codes",
+  "query": "SSO verification codes policy",
+  "ranks": {
+   "bm25": 2,
+   "dense": 2,
+   "hybrid": 2,
+   "hybrid_rerank": 2
+  }
+ },
+ {
+  "doc": "wiki/it-notice-verification-codes",
+  "query": "what to do with a verification code",
+  "ranks": {
+   "bm25": 1,
+   "dense": 1,
+   "hybrid": 1,
+   "hybrid_rerank": 1
+  }
+ },
+ {
+  "doc": "policy/travel-addendum-2027",
+  "query": "hotel cap Boston",
+  "ranks": {
+   "bm25": 2,
+   "dense": 1,
+   "hybrid": 1,
+   "hybrid_rerank": 2
+  }
+ },
+ {
+  "doc": "policy/travel-addendum-2027",
+  "query": "nightly lodging limit travel policy",
+  "ranks": {
+   "bm25": 2,
+   "dense": 1,
+   "hybrid": 1,
+   "hybrid_rerank": 2
+  }
+ }
+]
