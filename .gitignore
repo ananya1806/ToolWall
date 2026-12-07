@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# Go
+proxy/bin/
+*.test
+*.out
+
+# Env and secrets
+.env
+.env.*
+!.env.example
+
+# Data and results (large or generated)
+data/*
+!data/.gitkeep
+evals/results/*
+!evals/results/.gitkeep
+!evals/results/*.json
+*.parquet
+*.sqlite
+*.db
+
+# Models
+models/
+*.gguf
+*.onnx
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/

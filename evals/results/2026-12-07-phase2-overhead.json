@@ -1,0 +1,160 @@
+{
+  "phase": 2,
+  "created_utc": "2026-12-07T06:23:39.020373+00:00",
+  "what": "ToolWall pass-through overhead, A/B alternating direct vs proxy, tools/call get_balance",
+  "machine": "arm64 macOS 27.0.1",
+  "tracing": "enabled, OTLP export to Phoenix failing (Docker stopped); export is async/batched",
+  "method": "median of 3 runs, 2000 calls per side per run, 100 warmup",
+  "sequential": {
+    "direct_ms": {
+      "p50": 0.75,
+      "p95": 0.865,
+      "p99": 0.978,
+      "mean": 0.774
+    },
+    "proxy_ms": {
+      "p50": 0.829,
+      "p95": 0.957,
+      "p99": 1.17,
+      "mean": 0.856
+    },
+    "added_ms": {
+      "p50": 0.079,
+      "p95": 0.092,
+      "p99": 0.192,
+      "mean": 0.082
+    },
+    "runs": [
+      {
+        "concurrency": 1,
+        "direct_ms": {
+          "mean": 0.752546,
+          "p50": 0.725,
+          "p95": 0.831,
+          "p99": 0.91
+        },
+        "errors": 0,
+        "n": 2000,
+        "proxy_ms": {
+          "mean": 0.826173,
+          "p50": 0.806,
+          "p95": 0.926,
+          "p99": 1.096
+        },
+        "tool": "get_balance"
+      },
+      {
+        "concurrency": 1,
+        "direct_ms": {
+          "mean": 0.7736375000000001,
+          "p50": 0.75,
+          "p95": 0.865,
+          "p99": 0.978
+        },
+        "errors": 0,
+        "n": 2000,
+        "proxy_ms": {
+          "mean": 0.855998,
+          "p50": 0.829,
+          "p95": 0.957,
+          "p99": 1.17
+        },
+        "tool": "get_balance"
+      },
+      {
+        "concurrency": 1,
+        "direct_ms": {
+          "mean": 0.799446,
+          "p50": 0.761,
+          "p95": 0.949,
+          "p99": 1.185
+        },
+        "errors": 0,
+        "n": 2000,
+        "proxy_ms": {
+          "mean": 0.882023,
+          "p50": 0.844,
+          "p95": 1.057,
+          "p99": 1.471
+        },
+        "tool": "get_balance"
+      }
+    ]
+  },
+  "concurrency_8": {
+    "direct_ms": {
+      "p50": 4.238,
+      "p95": 4.94,
+      "p99": 10.472,
+      "mean": 4.379
+    },
+    "proxy_ms": {
+      "p50": 4.319,
+      "p95": 5.005,
+      "p99": 16.802,
+      "mean": 4.478
+    },
+    "added_ms": {
+      "p50": 0.081,
+      "p95": 0.065,
+      "p99": 6.33,
+      "mean": 0.099
+    },
+    "runs": [
+      {
+        "concurrency": 8,
+        "direct_ms": {
+          "mean": 4.4401595,
+          "p50": 4.225,
+          "p95": 4.968,
+          "p99": 16.436
+        },
+        "errors": 0,
+        "n": 2000,
+        "proxy_ms": {
+          "mean": 4.458557,
+          "p50": 4.319,
+          "p95": 5.005,
+          "p99": 5.868
+        },
+        "tool": "get_balance"
+      },
+      {
+        "concurrency": 8,
+        "direct_ms": {
+          "mean": 4.378947500000001,
+          "p50": 4.238,
+          "p95": 4.94,
+          "p99": 10.472
+        },
+        "errors": 0,
+        "n": 2000,
+        "proxy_ms": {
+          "mean": 4.477904499999999,
+          "p50": 4.311,
+          "p95": 4.964,
+          "p99": 16.802
+        },
+        "tool": "get_balance"
+      },
+      {
+        "concurrency": 8,
+        "direct_ms": {
+          "mean": 4.3706405,
+          "p50": 4.239,
+          "p95": 4.904,
+          "p99": 5.739
+        },
+        "errors": 0,
+        "n": 2000,
+        "proxy_ms": {
+          "mean": 4.494324,
+          "p50": 4.319,
+          "p95": 5.016,
+          "p99": 17.138
+        },
+        "tool": "get_balance"
+      }
+    ]
+  }
+}

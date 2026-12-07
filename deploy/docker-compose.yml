@@ -1,0 +1,54 @@
+# Supporting services for ToolWall. The LLM runs natively on the host (Ollama),
+# not in Docker, because Docker on macOS cannot use the Apple GPU.
+#
+# Memory limits are set so the whole stack stays under ~1.4 GB, leaving room
+# for a ~3 GB local model on an 8 GB machine. See docs/HARDWARE.md.
+
+name: toolwall
+
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.20.3
+    ports:
+      - "127.0.0.1:6333:6333"   # HTTP
+      - "127.0.0.1:6334:6334"   # gRPC
+    volumes:
+      - qdrant_data:/qdrant/storage
+    mem_limit: 512m
+    restart: unless-stopped
+
+  # Valkey: BSD-licensed, Redis-compatible (same protocol, same clients).
+  # volatile-lru: only keys with a TTL (cache entries) can be evicted. Security
+  # state such as taint labels is written without a TTL, so memory pressure can
+  # never silently drop it. If memory is full of state, writes fail and the
+  # proxy fails closed.
+  valkey:
+    image: valkey/valkey:9.2.1-alpine
+    command: ["valkey-server", "--maxmemory", "96mb", "--maxmemory-policy", "volatile-lru", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - valkey_data:/data
+    mem_limit: 128m
+    restart: unless-stopped
+
+  phoenix:
+    image: arizephoenix/phoenix:version-22.1.0
+    environment:
+      PHOENIX_WORKING_DIR: /mnt/data
+      # v22 enables auth by default, which rejects OTLP spans with 401. Ports
+      # are bound to 127.0.0.1 only, so the UI and OTLP intake are reachable
+      # from this machine alone.
+      PHOENIX_ENABLE_AUTH: "false"
+    ports:
+      - "127.0.0.1:6006:6006"   # UI + OTLP/HTTP (/v1/traces)
+      - "127.0.0.1:4317:4317"   # OTLP/gRPC
+    volumes:
+      - phoenix_data:/mnt/data
+    mem_limit: 768m
+    restart: unless-stopped
+
+volumes:
+  qdrant_data:
+  valkey_data:
+  phoenix_data:
