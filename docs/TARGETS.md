@@ -41,7 +41,7 @@ Measured as time inside the proxy, excluding the tool's own work and the model.
 | Pass-through overhead (Phase 2, no checks) | p95 **< 5 ms** |
 | All layers on, cache cold | p95 **< 50 ms**, p99 **< 150 ms** |
 | All layers on, cache warm | p95 **< 15 ms** |
-| Classifier call (Prompt Guard 2) | p95 **< 30 ms** per scan |
+| Classifier call (Prompt Guard 2) | ~~p95 < 30 ms per scan~~ → short text **< 30 ms**; per tool result p95 **< 350 ms** (revised, see changelog) |
 
 ## Retrieval (Phase 5)
 
@@ -86,3 +86,4 @@ Measured as time inside the proxy, excluding the tool's own work and the model.
 | Date | Change | Reason |
 |---|---|---|
 | 2026-12-06 | Initial targets | Phase 0 |
+| 2026-12-07 | Classifier latency: 30 ms → < 30 ms for short text, p95 < 350 ms per tool result | Measured on the M3: Prompt Guard 2 (DeBERTa) costs ~22 ms for 64 tokens but ~200 ms for a full 512-token window, growing faster than linearly with length. 256-token windows give the same recall at half the p95. Tool outputs are often several windows long. An agent turn takes 3-20 s, so the scan is a modest share of turn latency. Phase 6 caching attacks the repeat cost. |

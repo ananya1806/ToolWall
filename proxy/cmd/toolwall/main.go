@@ -15,14 +15,17 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/ananya1806/ToolWall/proxy/internal/guard"
 	"github.com/ananya1806/ToolWall/proxy/internal/mcpproxy"
+	"github.com/ananya1806/ToolWall/proxy/internal/policy"
 	"github.com/ananya1806/ToolWall/proxy/internal/telemetry"
 )
 
-var version = "0.2.0-dev"
+var version = "0.4.0-dev"
 
 func env(key, def string) string {
 	if v := os.Getenv(key); v != "" {
@@ -37,6 +40,11 @@ func main() {
 	otlp := flag.String("otlp", env("TOOLWALL_OTLP_ENDPOINT", "http://localhost:6006/v1/traces"), "OTLP/HTTP traces URL; empty disables tracing")
 	project := flag.String("project", env("TOOLWALL_TRACE_PROJECT", "toolwall"), "Phoenix project name")
 	capture := flag.Bool("capture-content", true, "record tool arguments and results on spans")
+	layers := flag.String("layers", env("TOOLWALL_LAYERS", ""), "defense layers: comma list of classifier,taint,policy; \"all\"; empty = pass-through")
+	onDetect := flag.String("on-detect", env("TOOLWALL_ON_DETECT", "flag"), "when the classifier flags a tool result: flag | withhold")
+	approvals := flag.String("approvals", env("TOOLWALL_APPROVALS", "block"), "approval decisions without a human: block | allow")
+	classifierURL := flag.String("classifier-url", env("TOOLWALL_CLASSIFIER_URL", "http://127.0.0.1:8010/classify"), "classifier service URL")
+	policyFile := flag.String("policy", env("TOOLWALL_POLICY", ""), "Cedar policy file (default: embedded default.cedar)")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 
@@ -61,9 +69,15 @@ func main() {
 		os.Exit(1)
 	}
 
+	g, err := buildGuard(*layers, *onDetect, *approvals, *classifierURL, *policyFile)
+	if err != nil {
+		log.Error("guard setup failed", "err", err)
+		os.Exit(2)
+	}
+
 	stats := mcpproxy.NewStats(10_000)
 	proxy := mcpproxy.New(mcpproxy.Config{
-		Upstream: up, Tracer: tracer, Stats: stats, CaptureContent: *capture, Logger: log,
+		Upstream: up, Tracer: tracer, Stats: stats, CaptureContent: *capture, Logger: log, Guard: g,
 		Transport: &http.Transport{
 			MaxIdleConns: 100, MaxIdleConnsPerHost: 100, IdleConnTimeout: 90 * time.Second,
 		},
@@ -76,8 +90,10 @@ func main() {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(struct {
 			mcpproxy.Snapshot
-			TraceExportErrors int64 `json:"trace_export_errors"`
-		}{stats.Snapshot(), telemetry.ExportErrors()})
+			TraceExportErrors int64               `json:"trace_export_errors"`
+			Layers            string              `json:"layers"`
+			Guard             mcpproxy.GuardStats `json:"guard"`
+		}{stats.Snapshot(), telemetry.ExportErrors(), *layers, proxy.GuardStats()})
 	})
 	mux.HandleFunc("POST /stats/reset", func(w http.ResponseWriter, _ *http.Request) {
 		stats.Reset()
@@ -87,7 +103,7 @@ func main() {
 	srv := &http.Server{Addr: *listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		log.Info("toolwall listening", "version", version, "listen", *listen, "path", up.Path,
-			"upstream", up.String(), "otlp", *otlp)
+			"upstream", up.String(), "otlp", *otlp, "layers", *layers, "on_detect", *onDetect, "approvals", *approvals)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Error("server failed", "err", err)
 			stop()
@@ -100,4 +116,47 @@ func main() {
 	defer cancel()
 	_ = srv.Shutdown(sctx)
 	_ = shutdownTracing(sctx) // flush buffered spans
+}
+
+// buildGuard turns the -layers flag into a Guard; empty means pass-through (nil).
+func buildGuard(layers, onDetect, approvals, classifierURL, policyFile string) (*guard.Guard, error) {
+	if strings.TrimSpace(layers) == "" {
+		return nil, nil
+	}
+	cfg := guard.DefaultConfig()
+	cfg.Classifier, cfg.Taint, cfg.Policy = false, false, false
+	for _, l := range strings.Split(layers, ",") {
+		switch strings.TrimSpace(l) {
+		case "all":
+			cfg.Classifier, cfg.Taint, cfg.Policy = true, true, true
+		case "classifier":
+			cfg.Classifier = true
+		case "taint":
+			cfg.Taint = true
+		case "policy":
+			cfg.Policy = true
+		default:
+			return nil, fmt.Errorf("unknown layer %q (want classifier, taint, policy or all)", l)
+		}
+	}
+	cfg.OnDetect, cfg.Approvals = guard.OnDetect(onDetect), guard.Approvals(approvals)
+
+	var pol *policy.Engine
+	if cfg.Policy {
+		pol = policy.Default()
+		if policyFile != "" {
+			src, err := os.ReadFile(policyFile)
+			if err != nil {
+				return nil, err
+			}
+			if pol, err = policy.Load(policyFile, src); err != nil {
+				return nil, err
+			}
+		}
+	}
+	var clf guard.Classifier
+	if cfg.Classifier {
+		clf = guard.NewHTTPClassifier(classifierURL)
+	}
+	return guard.New(cfg, pol, clf)
 }

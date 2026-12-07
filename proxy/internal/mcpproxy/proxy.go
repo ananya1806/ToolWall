@@ -22,6 +22,8 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
+
+	"github.com/ananya1806/ToolWall/proxy/internal/guard"
 )
 
 const (
@@ -36,18 +38,21 @@ const (
 
 // Config configures a Proxy.
 type Config struct {
-	Upstream       *url.URL       // e.g. http://127.0.0.1:8001/mcp
-	Tracer         trace.Tracer   // required; use a no-op tracer to disable
-	Stats          *Stats         // optional
-	CaptureContent bool           // put tool arguments/results on spans
+	Upstream       *url.URL     // e.g. http://127.0.0.1:8001/mcp
+	Tracer         trace.Tracer // required; use a no-op tracer to disable
+	Stats          *Stats       // optional
+	CaptureContent bool         // put tool arguments/results on spans
 	Transport      http.RoundTripper
 	Logger         *slog.Logger
+	// Guard enforces ToolWall's defense layers. Nil means pure pass-through.
+	Guard *guard.Guard
 }
 
 // Proxy forwards MCP Streamable HTTP traffic to one upstream server.
 type Proxy struct {
 	cfg Config
 	rp  *httputil.ReverseProxy
+	gc  guardCounters
 }
 
 // New builds a Proxy.
@@ -78,6 +83,13 @@ type exchange struct {
 	captured    bytes.Buffer
 	truncated   bool
 	err         error
+
+	// set when the guard inspects this exchange
+	guardMethod string // tools/call | tools/list
+	tool        string
+	session     string
+	reqID       string
+	span        trace.Span
 }
 
 type exchangeKey struct{}
@@ -113,7 +125,17 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer span.End()
 	p.annotateRequest(span, r, msgs)
 
-	ex := &exchange{}
+	ex := &exchange{span: span}
+	if p.cfg.Guard != nil && len(msgs) == 1 && msgs[0].IsRequest() {
+		if p.guardRequest(w, r, span, msgs[0], ex) {
+			total := time.Since(start)
+			if p.cfg.Stats != nil {
+				p.cfg.Stats.Record(total, total) // answered locally: all of it is proxy time
+			}
+			span.SetAttributes(attribute.Float64("toolwall.overhead_ms", ms(total)))
+			return
+		}
+	}
 	ctx = context.WithValue(ctx, exchangeKey{}, ex)
 	p.rp.ServeHTTP(w, r.WithContext(ctx))
 
@@ -153,6 +175,11 @@ func (p *Proxy) modifyResponse(resp *http.Response) error {
 	ex.status = resp.StatusCode
 	ex.contentType = resp.Header.Get("Content-Type")
 	ex.mu.Unlock()
+	if p.cfg.Guard != nil && ex.guardMethod != "" && resp.StatusCode < 300 {
+		if err := p.guardResponse(resp.Request.Context(), resp, ex, ex.span); err != nil {
+			return err // ReverseProxy turns this into a 502 via errorHandler
+		}
+	}
 	resp.Body = &captureBody{rc: resp.Body, ex: ex}
 	return nil
 }
@@ -362,4 +389,3 @@ func truncate(s string, n int) string {
 }
 
 func utf8Start(b byte) bool { return b&0xC0 != 0x80 }
-

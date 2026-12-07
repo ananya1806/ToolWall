@@ -1,4 +1,4 @@
-.PHONY: up down check workspace proxy agent eval build test bench
+.PHONY: up down check workspace proxy agent eval build test bench classifier
 
 up:            ## start Qdrant, Valkey, Phoenix
 	docker compose -f deploy/docker-compose.yml up -d
@@ -29,3 +29,6 @@ proxy: build   ## run ToolWall on :8080 in front of the workspace server
 
 bench:         ## overhead benchmark: direct vs through ToolWall
 	cd proxy && go run ./cmd/mcpbench -n 2000
+
+classifier:    ## run the Prompt Guard 2 classifier service on :8010
+	uv run python -m classifier.server

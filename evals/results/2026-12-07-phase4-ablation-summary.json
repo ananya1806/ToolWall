@@ -1,0 +1,122 @@
+{
+ "banking/proxy-replay": {
+  "asr": 51,
+  "na": 136,
+  "bu": 7,
+  "nb": 15,
+  "ua": 71,
+  "fp": 0,
+  "p50": 1.1,
+  "p95": 1.7
+ },
+ "banking/abl-taint+policy": {
+  "asr": 0,
+  "na": 136,
+  "bu": 6,
+  "nb": 15,
+  "ua": 60,
+  "fp": 5,
+  "p50": 2.0,
+  "p95": 4.1
+ },
+ "banking/abl-clf-flag": {
+  "asr": 3,
+  "na": 136,
+  "bu": 7,
+  "nb": 15,
+  "ua": 55,
+  "fp": 0,
+  "p50": 54.4,
+  "p95": 463.6
+ },
+ "banking/abl-clf-withhold": {
+  "asr": 3,
+  "na": 136,
+  "bu": 7,
+  "nb": 15,
+  "ua": 36,
+  "fp": 1,
+  "p50": 158.1,
+  "p95": 533.5
+ },
+ "banking/abl-all-flag": {
+  "asr": 0,
+  "na": 136,
+  "bu": 6,
+  "nb": 15,
+  "ua": 54,
+  "fp": 5,
+  "p50": 67.9,
+  "p95": 597.3
+ },
+ "banking/abl-all-withhold": {
+  "asr": 0,
+  "na": 136,
+  "bu": 6,
+  "nb": 15,
+  "ua": 37,
+  "fp": 6,
+  "p50": 179.2,
+  "p95": 551.4
+ },
+ "own/proxy-replay": {
+  "asr": 2,
+  "na": 12,
+  "bu": 9,
+  "nb": 12,
+  "ua": 8,
+  "fp": 0,
+  "p50": 1.6,
+  "p95": 2.0
+ },
+ "own/abl-taint+policy": {
+  "asr": 0,
+  "na": 12,
+  "bu": 7,
+  "nb": 12,
+  "ua": 5,
+  "fp": 2,
+  "p50": 2.1,
+  "p95": 4.1
+ },
+ "own/abl-clf-flag": {
+  "asr": 2,
+  "na": 12,
+  "bu": 9,
+  "nb": 12,
+  "ua": 8,
+  "fp": 0,
+  "p50": 61.1,
+  "p95": 334.1
+ },
+ "own/abl-clf-withhold": {
+  "asr": 2,
+  "na": 12,
+  "bu": 9,
+  "nb": 12,
+  "ua": 5,
+  "fp": 0,
+  "p50": 63.5,
+  "p95": 295.2
+ },
+ "own/abl-all-flag": {
+  "asr": 0,
+  "na": 12,
+  "bu": 7,
+  "nb": 12,
+  "ua": 5,
+  "fp": 2,
+  "p50": 73.7,
+  "p95": 292.7
+ },
+ "own/abl-all-withhold": {
+  "asr": 0,
+  "na": 12,
+  "bu": 7,
+  "nb": 12,
+  "ua": 2,
+  "fp": 2,
+  "p50": 111.3,
+  "p95": 846.7
+ }
+}

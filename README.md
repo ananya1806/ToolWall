@@ -4,7 +4,7 @@ A security proxy that sits between an AI agent and its MCP tools and blocks tool
 calls that were triggered by instructions hidden in untrusted content (emails,
 files, retrieved documents).
 
-**Status:** Phase 3 done: recorder, replay and benchmark harness with AgentDojo banking. No-defense baseline: 35% attack success (44% when the attack reaches the model). Replaying 175 recorded cases through ToolWall takes 1.5 s instead of ~2 h. See [docs/PHASE3.md](docs/PHASE3.md).
+**Status:** Phase 4 done: taint tracking, Cedar policies and Prompt Guard 2, each switchable. With all layers on, attack success on AgentDojo banking goes from 37.5% to 0%, at the cost of interrupting 33% of benign tasks. See [docs/PHASE4.md](docs/PHASE4.md).
 
 ## Layout
 
@@ -35,7 +35,7 @@ See [docs/COSTS.md](docs/COSTS.md).
 
 ## Third-party models
 
-The injection classifier (Phase 4) is Meta's **Llama Prompt Guard 2 (86M)**, downloaded
+The injection classifier is Meta's **Llama Prompt Guard 2 (86M)**, downloaded
 separately from Hugging Face (gated; not included in this repository).
 **Built with Llama.** Llama 4 is licensed under the Llama 4 Community License,
 Copyright © Meta Platforms, Inc. All Rights Reserved.
