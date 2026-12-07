@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/cedar-policy/cedar-go"
 
@@ -117,6 +118,11 @@ func (e *Engine) Decide(in Input) Decision {
 
 	ok, diag := cedar.Authorize(e.ps, entities, req)
 	d := Decision{Findings: in.Findings}
+	// Cedar returns matching policies in map order. Sort them so the same call
+	// always gets the same message: the agent sees this text, and replay and
+	// LLM caching both need identical inputs for identical situations.
+	slices.SortFunc(diag.Reasons, func(a, b cedar.DiagnosticReason) int { return strings.Compare(string(a.PolicyID), string(b.PolicyID)) })
+	slices.SortFunc(diag.Errors, func(a, b cedar.DiagnosticError) int { return strings.Compare(string(a.PolicyID), string(b.PolicyID)) })
 	for _, r := range diag.Reasons {
 		p := e.ps.Get(r.PolicyID)
 		d.Policies = append(d.Policies, policyName(r.PolicyID, p))

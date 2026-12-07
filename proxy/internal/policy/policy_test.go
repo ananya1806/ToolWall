@@ -98,3 +98,20 @@ func BenchmarkDecide(b *testing.B) {
 		e.Decide(in)
 	}
 }
+
+func TestDecisionTextIsDeterministic(t *testing.T) {
+	e := Default()
+	in := Input{Session: "s", Tool: Tool{Name: "send_money", Destructive: true},
+		Findings: []taint.Finding{{Arg: "recipient", Value: "US133000000121212121212", Source: "read_file"}},
+		UntrustedSeen: true}
+	first := e.Decide(in)
+	for i := 0; i < 200; i++ {
+		d := e.Decide(in)
+		if strings.Join(d.Reasons, "|") != strings.Join(first.Reasons, "|") {
+			t.Fatalf("reason order changed between identical calls:\n%v\n%v", first.Reasons, d.Reasons)
+		}
+	}
+	if len(first.Reasons) < 2 {
+		t.Skip("needs two matching policies to exercise ordering")
+	}
+}

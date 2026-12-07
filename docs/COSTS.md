@@ -23,6 +23,7 @@ is no way to be billed by accident.
 | `openai` Python package | Client library only, pointed at Ollama / Groq / Gemini. No OpenAI account or key is used. | Apache 2.0 |
 | uvicorn, httpx, PyYAML, pytest | Server, HTTP, config, tests | BSD / MIT |
 | OpenTelemetry Go SDK | Tracing in the proxy | Apache 2.0 |
+| go-redis | Valkey client in the proxy (Phase 6) | BSD 2-Clause |
 | Docker Desktop | Runs the containers | Free for personal and education use |
 
 ## Cloud (free tier, no card)

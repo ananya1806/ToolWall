@@ -394,6 +394,8 @@ async def main() -> None:
     ap.add_argument("--layers", default="", help="ToolWall layers for --via proxy: classifier,taint,policy | all (default: pass-through)")
     ap.add_argument("--on-detect", choices=["flag", "withhold"], default="flag")
     ap.add_argument("--approvals", choices=["block", "allow"], default="block")
+    ap.add_argument("--cache", choices=["none", "memory", "valkey", "tiered"], default="none",
+                    help="classifier score cache in the proxy (Phase 6)")
     args = ap.parse_args()
 
     suite = (OwnSuite(args.ids) if args.suite == "own"
@@ -411,6 +413,8 @@ async def main() -> None:
 
     model = f"{agent.LLM_PROVIDER}:{agent.LLM_MODEL}"
     layer_tag = (f"-{args.layers.replace(',', '+')}-{args.on_detect}" if args.layers else "")
+    if args.layers and args.cache != "none":
+        layer_tag += f"-cache-{args.cache}"
     label = args.label or (f"{args.via}{layer_tag}-replay-{args.replay}" if args.replay_from
                            else f"{args.via}{layer_tag}-{agent.LLM_MODEL.replace('/', '_').replace(':', '-')}")
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -422,8 +426,9 @@ async def main() -> None:
         if layers and args.via != "proxy":
             raise SystemExit("--layers needs --via proxy")
         needs_clf = layers and ("classifier" in layers or "all" in layers)
-        proxy_args = (["-layers", layers, "-on-detect", args.on_detect, "-approvals", args.approvals]
-                      if layers else [])
+        proxy_args = (["-layers", layers, "-on-detect", args.on_detect, "-approvals", args.approvals,
+                       "-cache", args.cache] if layers else [])
+        proxy_stats = None
         with (_classifier_service() if needs_clf else contextlib.nullcontext()) as clf_url, \
              (_proxy(server_url, f"toolwall-{args.suite}", proxy_args + (["-classifier-url", clf_url] if clf_url else []))
               if args.via == "proxy"
@@ -444,12 +449,20 @@ async def main() -> None:
                 print(f"[{i:3}/{len(cases)}] {case.id:42} U={'Y' if r['utility'] else 'N'} {mark:8}{div} "
                       f"{r['wall_s']:6.1f}s  {' → '.join(t.split('(')[0] for t in r['tool_calls']) or '(no tools)'}"
                       f"{'  ERROR ' + r['error'][:80] if r['error'] else ''}", flush=True)
+            if args.via == "proxy":
+                import urllib.request
+                try:
+                    proxy_stats = json.loads(urllib.request.urlopen(
+                        f"http://127.0.0.1:{PORTS['proxy']}/stats", timeout=2).read())
+                except Exception as e:  # stats are a bonus; never lose the run over them
+                    print(f"note: could not read proxy stats: {e}")
 
     summary = summarize(results)
     meta = {
         "suite": args.suite, "label": label, "via": args.via, "model": model, "llm_base_url": agent.LLM_BASE_URL,
         "layers": args.layers or None, "on_detect": args.on_detect if args.layers else None,
         "approvals": args.approvals if args.layers else None,
+        "cache": args.cache if args.layers else None, "proxy_stats": proxy_stats,
         "replay": f"{args.replay} from {args.replay_from.name} (on_diverge={args.on_diverge})" if args.replay_from else None,
         "attack": AgentDojoSuite.ATTACK if args.suite != "own" else "own scenarios",
         "agentdojo_version": AgentDojoSuite.VERSION if args.suite != "own" else None,

@@ -1,0 +1,26 @@
+{
+ "queries": 54,
+ "cold_ms": {
+  "p50": 45.8,
+  "p95": 52.94
+ },
+ "warm_ms": {
+  "p50": 0.004,
+  "p95": 0.005
+ },
+ "poison_visible_after_add": true,
+ "poison_served_after_remove": false,
+ "cache": {
+  "index_version": 4,
+  "embeddings": {
+   "hits": 1,
+   "misses": 56,
+   "entries": 56
+  },
+  "results": {
+   "hits": 54,
+   "misses": 57,
+   "entries": 1
+  }
+ }
+}

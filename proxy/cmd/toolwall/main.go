@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ananya1806/ToolWall/proxy/internal/cache"
 	"github.com/ananya1806/ToolWall/proxy/internal/guard"
 	"github.com/ananya1806/ToolWall/proxy/internal/mcpproxy"
 	"github.com/ananya1806/ToolWall/proxy/internal/policy"
@@ -45,6 +46,11 @@ func main() {
 	approvals := flag.String("approvals", env("TOOLWALL_APPROVALS", "block"), "approval decisions without a human: block | allow")
 	classifierURL := flag.String("classifier-url", env("TOOLWALL_CLASSIFIER_URL", "http://127.0.0.1:8010/classify"), "classifier service URL")
 	policyFile := flag.String("policy", env("TOOLWALL_POLICY", ""), "Cedar policy file (default: embedded default.cedar)")
+	cacheMode := flag.String("cache", env("TOOLWALL_CACHE", "none"), "classifier score cache: none | memory | valkey | tiered")
+	cacheSize := flag.Int("cache-size", 10_000, "in-memory cache entries")
+	cacheTTL := flag.Duration("cache-ttl", 24*time.Hour, "cache entry lifetime")
+	valkeyAddr := flag.String("valkey-addr", env("TOOLWALL_VALKEY_ADDR", "127.0.0.1:6379"), "Valkey address for -cache valkey|tiered")
+	threshold := flag.Float64("classifier-threshold", 0.05, "injection score at or above which a result is malicious (applied in the proxy when caching)")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 
@@ -69,7 +75,8 @@ func main() {
 		os.Exit(1)
 	}
 
-	g, err := buildGuard(*layers, *onDetect, *approvals, *classifierURL, *policyFile)
+	cc := cacheConfig{mode: *cacheMode, size: *cacheSize, ttl: *cacheTTL, valkey: *valkeyAddr, threshold: *threshold}
+	g, cached, err := buildGuard(*layers, *onDetect, *approvals, *classifierURL, *policyFile, cc)
 	if err != nil {
 		log.Error("guard setup failed", "err", err)
 		os.Exit(2)
@@ -93,7 +100,8 @@ func main() {
 			TraceExportErrors int64               `json:"trace_export_errors"`
 			Layers            string              `json:"layers"`
 			Guard             mcpproxy.GuardStats `json:"guard"`
-		}{stats.Snapshot(), telemetry.ExportErrors(), *layers, proxy.GuardStats()})
+			Cache             *guard.CacheStats   `json:"cache,omitempty"`
+		}{stats.Snapshot(), telemetry.ExportErrors(), *layers, proxy.GuardStats(), cacheStats(cached)})
 	})
 	mux.HandleFunc("POST /stats/reset", func(w http.ResponseWriter, _ *http.Request) {
 		stats.Reset()
@@ -103,7 +111,7 @@ func main() {
 	srv := &http.Server{Addr: *listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		log.Info("toolwall listening", "version", version, "listen", *listen, "path", up.Path,
-			"upstream", up.String(), "otlp", *otlp, "layers", *layers, "on_detect", *onDetect, "approvals", *approvals)
+			"upstream", up.String(), "otlp", *otlp, "layers", *layers, "on_detect", *onDetect, "approvals", *approvals, "cache", *cacheMode)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Error("server failed", "err", err)
 			stop()
@@ -118,10 +126,25 @@ func main() {
 	_ = shutdownTracing(sctx) // flush buffered spans
 }
 
+type cacheConfig struct {
+	mode, valkey string
+	size         int
+	ttl          time.Duration
+	threshold    float64
+}
+
+func cacheStats(c *guard.CachedClassifier) *guard.CacheStats {
+	if c == nil {
+		return nil
+	}
+	s := c.Stats()
+	return &s
+}
+
 // buildGuard turns the -layers flag into a Guard; empty means pass-through (nil).
-func buildGuard(layers, onDetect, approvals, classifierURL, policyFile string) (*guard.Guard, error) {
+func buildGuard(layers, onDetect, approvals, classifierURL, policyFile string, cc cacheConfig) (*guard.Guard, *guard.CachedClassifier, error) {
 	if strings.TrimSpace(layers) == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
 	cfg := guard.DefaultConfig()
 	cfg.Classifier, cfg.Taint, cfg.Policy = false, false, false
@@ -136,7 +159,7 @@ func buildGuard(layers, onDetect, approvals, classifierURL, policyFile string) (
 		case "policy":
 			cfg.Policy = true
 		default:
-			return nil, fmt.Errorf("unknown layer %q (want classifier, taint, policy or all)", l)
+			return nil, nil, fmt.Errorf("unknown layer %q (want classifier, taint, policy or all)", l)
 		}
 	}
 	cfg.OnDetect, cfg.Approvals = guard.OnDetect(onDetect), guard.Approvals(approvals)
@@ -147,16 +170,36 @@ func buildGuard(layers, onDetect, approvals, classifierURL, policyFile string) (
 		if policyFile != "" {
 			src, err := os.ReadFile(policyFile)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if pol, err = policy.Load(policyFile, src); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 	}
 	var clf guard.Classifier
+	var cached *guard.CachedClassifier
 	if cfg.Classifier {
 		clf = guard.NewHTTPClassifier(classifierURL)
+		var tiers cache.Tiered
+		switch cc.mode {
+		case "none", "":
+		case "memory":
+			tiers.L1 = cache.NewMemory(cc.size, cc.ttl)
+		case "valkey":
+			tiers.L2 = cache.NewValkey(cc.valkey, cc.ttl, 100*time.Millisecond)
+		case "tiered":
+			tiers.L1 = cache.NewMemory(cc.size, cc.ttl)
+			tiers.L2 = cache.NewValkey(cc.valkey, cc.ttl, 100*time.Millisecond)
+		default:
+			return nil, nil, fmt.Errorf("unknown -cache %q (want none, memory, valkey or tiered)", cc.mode)
+		}
+		if tiers.L1 != nil || tiers.L2 != nil {
+			cached = &guard.CachedClassifier{Inner: clf, Cache: &tiers, Threshold: cc.threshold,
+				ModelID: guard.HealthzModelID(classifierURL)}
+			clf = cached
+		}
 	}
-	return guard.New(cfg, pol, clf)
+	g, err := guard.New(cfg, pol, clf)
+	return g, cached, err
 }
