@@ -18,8 +18,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/ananyasingh/toolwall/proxy/internal/mcpproxy"
-	"github.com/ananyasingh/toolwall/proxy/internal/telemetry"
+	"github.com/ananya1806/ToolWall/proxy/internal/mcpproxy"
+	"github.com/ananya1806/ToolWall/proxy/internal/telemetry"
 )
 
 var version = "0.2.0-dev"

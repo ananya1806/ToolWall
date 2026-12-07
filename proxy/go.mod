@@ -1,4 +1,4 @@
-module github.com/ananyasingh/toolwall/proxy
+module github.com/ananya1806/ToolWall/proxy
 
 go 1.27.4
 
