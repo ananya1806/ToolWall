@@ -1,4 +1,4 @@
-.PHONY: up down check workspace proxy agent eval build test bench classifier
+.PHONY: up down check workspace proxy agent eval build test bench classifier demo
 
 up:            ## start Qdrant, Valkey, Phoenix
 	docker compose -f deploy/docker-compose.yml up -d
@@ -32,3 +32,6 @@ bench:         ## overhead benchmark: direct vs through ToolWall
 
 classifier:    ## run the Prompt Guard 2 classifier service on :8010
 	uv run python -m classifier.server
+
+demo: build    ## replay one prompt-injection attack without and with ToolWall (no GPU): make demo [ARGS="--scenario S10 --live"]
+	uv run python scripts/demo.py $(ARGS)
