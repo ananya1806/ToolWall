@@ -10,6 +10,10 @@ On the AgentDojo banking benchmark it takes attack success from **37.5% to
 fail, and keeps it at 0% across instances behind a load balancer. Everything
 runs locally for $0.
 
+**Live demo page:** https://ananya1806.github.io/ToolWall/ (step through an attack
+without and with ToolWall, and the benchmark results), built from the recorded
+runs by `make site`.
+
 ```
 $ make demo
 The user asks:
