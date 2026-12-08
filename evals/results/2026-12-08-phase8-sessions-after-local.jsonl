@@ -1,0 +1,14 @@
+{"sessions": 6361, "rss_mb": 51, "p50": 0.579, "p95": 1.096, "p99": 1.998, "achieved": 1000, "leaks": 0, "errors": 0}
+{"sessions": 12721, "rss_mb": 88, "p50": 0.597, "p95": 1.052, "p99": 2.062, "achieved": 1000, "leaks": 0, "errors": 0}
+{"sessions": 19081, "rss_mb": 119, "p50": 0.61, "p95": 0.983, "p99": 1.757, "achieved": 1000, "leaks": 0, "errors": 0}
+{"sessions": 25441, "rss_mb": 138, "p50": 0.59, "p95": 0.996, "p99": 1.736, "achieved": 1000, "leaks": 0, "errors": 0}
+{"sessions": 31810, "rss_mb": 150, "p50": 0.559, "p95": 1.033, "p99": 3.428, "achieved": 1000, "leaks": 0, "errors": 0}
+{"sessions": 38170, "rss_mb": 183, "p50": 0.556, "p95": 1.016, "p99": 2.333, "achieved": 1000, "leaks": 0, "errors": 0}
+{"sessions": 44530, "rss_mb": 208, "p50": 0.629, "p95": 1.081, "p99": 2.065, "achieved": 1000, "leaks": 0, "errors": 0}
+{"sessions": 50890, "rss_mb": 212, "p50": 0.621, "p95": 1.003, "p99": 2.198, "achieved": 1000, "leaks": 0, "errors": 0}
+{"sessions": 57250, "rss_mb": 244, "p50": 0.612, "p95": 1.102, "p99": 2.774, "achieved": 1000, "leaks": 0, "errors": 0}
+{"sessions": 63610, "rss_mb": 270, "p50": 0.604, "p95": 1.005, "p99": 1.799, "achieved": 1000, "leaks": 0, "errors": 0}
+{"sessions": 69988, "rss_mb": 284, "p50": 0.572, "p95": 1.09, "p99": 3.506, "achieved": 1000, "leaks": 0, "errors": 0}
+{"sessions": 76348, "rss_mb": 318, "p50": 0.655, "p95": 1.123, "p99": 3.073, "achieved": 999, "leaks": 0, "errors": 0}
+{"sessions": 82708, "rss_mb": 354, "p50": 0.622, "p95": 1.081, "p99": 2.622, "achieved": 1000, "leaks": 0, "errors": 0}
+{"sessions": 89068, "rss_mb": 379, "p50": 0.642, "p95": 1.065, "p99": 1.785, "achieved": 1000, "leaks": 0, "errors": 0}

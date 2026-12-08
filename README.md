@@ -4,7 +4,7 @@ A security proxy that sits between an AI agent and its MCP tools and blocks tool
 calls that were triggered by instructions hidden in untrusted content (emails,
 files, retrieved documents).
 
-**Status:** Phase 7 done: failure modes, circuit breaker, safe retries, a write-ahead decision log and chaos tests. Under every injected failure (classifier down, tool server errors, Valkey down) attack success stays 0/136; 0 decisions lost in 15 `kill -9` trials; recovery ≤ 2 s. Also found and fixed a JSON case-folding bypass. See [docs/PHASE7.md](docs/PHASE7.md).
+**Status:** Phase 8 done: session state shared through Valkey, so taint labels follow a session across instances (0 of 56,023 attack payments leaked with sessions moving; 50% leaked without sharing). Fixed an O(n) session scan: p95 stays ~1 ms to 89k sessions (it collapsed at ~57k before). See [docs/PHASE8.md](docs/PHASE8.md).
 
 ## Layout
 

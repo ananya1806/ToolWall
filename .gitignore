@@ -21,6 +21,7 @@ data/*
 evals/results/*
 !evals/results/.gitkeep
 !evals/results/*.json
+!evals/results/*.jsonl
 *.parquet
 *.sqlite
 *.db

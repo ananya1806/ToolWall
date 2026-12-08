@@ -74,9 +74,10 @@ func (p *Proxy) guardRequest(w http.ResponseWriter, r *http.Request, span trace.
 	g := p.cfg.Guard
 	ex.session = sessionID(r)
 	ex.reqID = m.IDString()
+	var userTask string
 	if t := r.Header.Get(HeaderUserTask); t != "" {
 		if b, err := base64.StdEncoding.DecodeString(t); err == nil {
-			g.SetTrusted(ex.session, string(b))
+			userTask = string(b)
 		}
 	}
 
@@ -93,6 +94,8 @@ func (p *Proxy) guardRequest(w http.ResponseWriter, r *http.Request, span trace.
 	_ = json.Unmarshal(m.Params, &tc)
 	ex.guardMethod, ex.tool = m.Method, tc.Name
 
+	// One pull of shared session state serves both the user's task and the decision.
+	g.Prepare(ex.session, userTask)
 	d := g.CheckCall(ex.session, tc.Name, tc.Arguments)
 	if l := p.cfg.DecisionLog; l != nil {
 		rec := decisionlog.Record{Session: ex.session, ReqID: ex.reqID, Tool: tc.Name,

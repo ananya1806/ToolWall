@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	_ "net/http/pprof" // served only with -pprof, on its own address
 	"net/url"
 	"os"
 	"os/signal"
@@ -28,6 +29,7 @@ import (
 	"github.com/ananya1806/ToolWall/proxy/internal/guard"
 	"github.com/ananya1806/ToolWall/proxy/internal/mcpproxy"
 	"github.com/ananya1806/ToolWall/proxy/internal/policy"
+	"github.com/ananya1806/ToolWall/proxy/internal/state"
 	"github.com/ananya1806/ToolWall/proxy/internal/telemetry"
 )
 
@@ -63,6 +65,9 @@ func main() {
 	upstreamTimeout := flag.Duration("upstream-timeout", 30*time.Second, "deadline for the upstream's response headers")
 	logPath := flag.String("decision-log", env("TOOLWALL_DECISION_LOG", ""), "write-ahead decision log file (JSONL); empty disables")
 	logSync := flag.String("decision-log-sync", "fsync", "decision log durability: none (survives proxy crash) | fsync | full (survives power loss)")
+	stateMode := flag.String("state", env("TOOLWALL_STATE", "local"), "session state: local (this instance) | valkey (shared across instances)")
+	maxLocal := flag.Int("max-local-sessions", 10_000, "with -state valkey: sessions kept in memory; older ones are re-read from Valkey when used")
+	pprofAddr := flag.String("pprof", "", "serve Go profiling on this address (e.g. 127.0.0.1:6060); empty disables")
 	drain := flag.Duration("drain", 2*time.Second, "on shutdown, report not-ready for this long before closing")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
@@ -90,12 +95,31 @@ func main() {
 
 	opts := guardOptions{layers: *layers, onDetect: *onDetect, onFailure: *onFailure, approvals: *approvals,
 		classifierURL: *classifierURL, policyFile: *policyFile, classifyTimeout: *classifyTimeout,
-		breakerN: *breakerN, breakerCooldown: *breakerCool,
+		breakerN: *breakerN, breakerCooldown: *breakerCool, maxLocal: *maxLocal,
 		cache: cacheConfig{mode: *cacheMode, size: *cacheSize, ttl: *cacheTTL, valkey: *valkeyAddr, threshold: *threshold}}
 	g, cached, breaker, err := buildGuard(opts)
 	if err != nil {
 		log.Error("guard setup failed", "err", err)
 		os.Exit(2)
+	}
+
+	var shared *state.Valkey
+	switch *stateMode {
+	case "local":
+	case "valkey":
+		if g == nil {
+			log.Error("-state valkey needs -layers")
+			os.Exit(2)
+		}
+		shared = state.NewValkey(*valkeyAddr, 250*time.Millisecond)
+		g.SetStore(shared)
+		go janitor(ctx, shared, g.Config().SessionTTL, log)
+	default:
+		log.Error("-state must be local or valkey")
+		os.Exit(2)
+	}
+	if *pprofAddr != "" {
+		go func() { log.Info("pprof", "err", http.ListenAndServe(*pprofAddr, nil)) }()
 	}
 
 	var dlog *decisionlog.Log
@@ -107,7 +131,10 @@ func main() {
 			log.Error("decision log", "err", err)
 			os.Exit(1)
 		}
-		restored := restoreSessions(g, existing)
+		restored := 0
+		if shared == nil { // with shared state, sessions survive a restart intact
+			restored = restoreSessions(g, existing)
+		}
 		log.Info("decision log open", "path", *logPath, "sync", *logSync, "records", len(existing),
 			"torn_lines", torn, "sessions_marked_state_lost", restored)
 	}
@@ -175,8 +202,9 @@ func main() {
 			Breaker           *guard.BreakerStats `json:"breaker,omitempty"`
 			Retries           mcpproxy.RetryStats `json:"retries"`
 			DecisionLog       *decisionlog.Stats  `json:"decision_log,omitempty"`
+			State             *guard.StateStats   `json:"state,omitempty"`
 		}{stats.Snapshot(), telemetry.ExportErrors(), *layers, proxy.GuardStats(), cacheStats(cached),
-			breakerStats(breaker), proxy.RetryStats(), logStats(dlog)})
+			breakerStats(breaker), proxy.RetryStats(), logStats(dlog), stateStats(g)})
 	})
 	mux.HandleFunc("POST /stats/reset", func(w http.ResponseWriter, _ *http.Request) {
 		stats.Reset()
@@ -200,7 +228,7 @@ func main() {
 	srv := &http.Server{Addr: *listen, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		log.Info("toolwall listening", "version", version, "listen", *listen, "path", up.Path,
-			"upstream", up.String(), "otlp", *otlp, "layers", *layers, "on_detect", *onDetect, "approvals", *approvals, "cache", *cacheMode, "on_failure", *onFailure)
+			"upstream", up.String(), "otlp", *otlp, "layers", *layers, "on_detect", *onDetect, "approvals", *approvals, "cache", *cacheMode, "on_failure", *onFailure, "state", *stateMode)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Error("server failed", "err", err)
 			stop()
@@ -249,6 +277,34 @@ func restoreSessions(g *guard.Guard, recs []decisionlog.Record) int {
 	return len(seen)
 }
 
+func stateStats(g *guard.Guard) *guard.StateStats {
+	if g == nil {
+		return nil
+	}
+	s := g.StateStats()
+	return &s
+}
+
+// janitor deletes shared sessions idle for longer than the session TTL.
+// Session keys have no TTL of their own (see package state), so this is the
+// only thing that removes them. Every instance runs it; deletes are idempotent.
+func janitor(ctx context.Context, st *state.Valkey, ttl time.Duration, log *slog.Logger) {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if n, err := st.Expire(ctx, ttl); err != nil {
+				log.Warn("session janitor", "err", err)
+			} else if n > 0 {
+				log.Info("session janitor", "expired", n)
+			}
+		}
+	}
+}
+
 func breakerStats(b *guard.Breaker) *guard.BreakerStats {
 	if b == nil {
 		return nil
@@ -283,7 +339,7 @@ func cacheStats(c *guard.CachedClassifier) *guard.CacheStats {
 type guardOptions struct {
 	layers, onDetect, onFailure, approvals, classifierURL, policyFile string
 	classifyTimeout, breakerCooldown                                  time.Duration
-	breakerN                                                          int
+	breakerN, maxLocal                                                int
 	cache                                                             cacheConfig
 }
 
@@ -312,6 +368,7 @@ func buildGuard(o guardOptions) (*guard.Guard, *guard.CachedClassifier, *guard.B
 	}
 	cfg.OnDetect, cfg.Approvals = guard.OnDetect(o.onDetect), guard.Approvals(o.approvals)
 	cfg.OnFailure, cfg.ClassifyTimeout = guard.OnFailure(o.onFailure), o.classifyTimeout
+	cfg.MaxLocalSessions = o.maxLocal
 
 	var pol *policy.Engine
 	if cfg.Policy {

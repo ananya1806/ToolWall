@@ -65,6 +65,20 @@ type Tracker struct {
 // New returns an empty Tracker.
 func New() *Tracker { return &Tracker{} }
 
+// HasTrusted reports whether this exact text (after normalization) is
+// already recorded as trusted.
+func (t *Tracker) HasTrusted(text string) bool {
+	n := normalize(text)
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	for _, s := range t.trusted {
+		if s == n {
+			return true
+		}
+	}
+	return n == ""
+}
+
 // AddTrusted records text that came from the user (the task prompt).
 func (t *Tracker) AddTrusted(text string) {
 	if n := normalize(text); n != "" {

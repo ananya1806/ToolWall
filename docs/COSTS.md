@@ -18,7 +18,7 @@ is no way to be billed by accident.
 | Arize Phoenix | Tracing UI (OpenTelemetry) | Elastic License 2.0 (free to self-host) |
 | OpenTelemetry | Trace instrumentation | Apache 2.0 |
 | AgentDojo | Benchmark (banking suite) | MIT |
-| k6 | Load testing (Phase 8) | AGPL-3.0 |
+| ~~k6~~ | Not used: Phase 8 load testing uses a Go open-loop generator in this repo | — |
 | MCP Python SDK | Tool servers and agent client | MIT |
 | `openai` Python package | Client library only, pointed at Ollama / Groq / Gemini. No OpenAI account or key is used. | Apache 2.0 |
 | uvicorn, httpx, PyYAML, pytest | Server, HTTP, config, tests | BSD / MIT |

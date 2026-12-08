@@ -19,13 +19,17 @@
 package guard
 
 import (
+	"container/list"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ananya1806/ToolWall/proxy/internal/policy"
+	"github.com/ananya1806/ToolWall/proxy/internal/state"
 	"github.com/ananya1806/ToolWall/proxy/internal/taint"
 )
 
@@ -84,12 +88,18 @@ type Config struct {
 	Approvals       Approvals
 	SessionTTL      time.Duration // idle sessions are dropped after this
 	ClassifyTimeout time.Duration
+	// MaxLocalSessions bounds sessions held in memory when state is shared:
+	// beyond it the least recently used local copy is dropped and pulled
+	// again from the shared store on next use. 0 = no bound. Without a shared
+	// store nothing is dropped early (that would lose taint labels).
+	MaxLocalSessions int
 }
 
 // DefaultConfig turns every layer on.
 func DefaultConfig() Config {
 	return Config{Classifier: true, Taint: true, Policy: true, OnDetect: OnDetectFlag,
-		OnFailure: FailDegrade, Approvals: ApprovalsBlock, SessionTTL: 30 * time.Minute, ClassifyTimeout: 2 * time.Second}
+		OnFailure: FailDegrade, Approvals: ApprovalsBlock, SessionTTL: 30 * time.Minute, ClassifyTimeout: 2 * time.Second,
+		MaxLocalSessions: 10_000}
 }
 
 // Guard holds tool metadata and per-session state. Safe for concurrent use.
@@ -98,17 +108,27 @@ type Guard struct {
 	policy *policy.Engine
 	clf    Classifier
 
+	store state.Store // shared session state; nil = this instance only
+
 	mu       sync.Mutex
 	tools    map[string]policy.Tool
-	sessions map[string]*session
+	sessions map[string]*list.Element // of *session, in lru
+	lru      *list.List               // front = most recently used
 	now      func() time.Time
+
+	syncErrors, stateLost, eventsPulled, evicted atomic.Int64
 }
 
 type session struct {
+	id          string
 	taint       *taint.Tracker
 	compromised bool   // a tool result in this session was flagged or could not be scanned
 	flagReason  string // shown to the agent when a write is stopped for this
 	lastSeen    time.Time
+
+	syncMu  sync.Mutex  // serializes pulls and pushes of shared state
+	applied int64       // events of the shared list already applied here
+	fresh   atomic.Bool // pulled by Prepare for the request being decided
 }
 
 // New builds a Guard. clf may be nil when the classifier layer is off.
@@ -137,28 +157,146 @@ func New(cfg Config, pol *policy.Engine, clf Classifier) (*Guard, error) {
 		return nil, fmt.Errorf("guard: Approvals must be %q or %q", ApprovalsBlock, ApprovalsAllow)
 	}
 	return &Guard{cfg: cfg, policy: pol, clf: clf, tools: map[string]policy.Tool{},
-		sessions: map[string]*session{}, now: time.Now}, nil
+		sessions: map[string]*list.Element{}, lru: list.New(), now: time.Now}, nil
+}
+
+// SetStore shares session state through st (call before serving).
+func (g *Guard) SetStore(st state.Store) { g.store = st }
+
+// HasStore reports whether session state is shared.
+func (g *Guard) HasStore() bool { return g.store != nil }
+
+// StateStats counts shared-state activity.
+type StateStats struct {
+	EventsPulled int64 `json:"events_pulled"` // events applied from other instances or after a miss
+	Evicted      int64 `json:"evicted"`       // local copies dropped (shared state keeps them)
+	SyncErrors   int64 `json:"sync_errors"`   // store unreachable: session failed safe
+	StateLost    int64 `json:"state_lost"`    // store had fewer events than applied
+	Sessions     int   `json:"local_sessions"`
+}
+
+func (g *Guard) StateStats() StateStats {
+	g.mu.Lock()
+	n := len(g.sessions)
+	g.mu.Unlock()
+	return StateStats{g.eventsPulled.Load(), g.evicted.Load(), g.syncErrors.Load(), g.stateLost.Load(), n}
+}
+
+// syncTimeout bounds one round trip to the shared store.
+const syncTimeout = 250 * time.Millisecond
+
+// pull applies events other instances added since this one last looked.
+// If the store cannot be read, the session fails safe: writes need approval.
+func (g *Guard) pull(id string, s *session) {
+	if g.store == nil {
+		return
+	}
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
+	g.pullLocked(id, s)
+}
+
+func (g *Guard) pullLocked(id string, s *session) {
+	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
+	defer cancel()
+	evs, n, err := g.store.Since(ctx, id, s.applied)
+	switch {
+	case errors.Is(err, state.ErrStateLost):
+		g.stateLost.Add(1)
+		g.applyLocal(s, state.Event{Kind: state.Flag, Text: "ToolWall's shared record of this session " +
+			"was lost; writes need approval."})
+		s.applied = n
+		return
+	case err != nil:
+		g.syncErrors.Add(1)
+		g.applyLocal(s, state.Event{Kind: state.Flag, Text: "ToolWall could not read this session's " +
+			"shared state; writes need approval."})
+		return
+	}
+	for _, e := range evs {
+		g.applyLocal(s, e)
+	}
+	g.eventsPulled.Add(int64(len(evs)))
+	s.applied = n
+}
+
+// publish records an event in the shared store (if any) and applies it here.
+func (g *Guard) publish(id string, s *session, ev state.Event) {
+	if g.store == nil {
+		g.applyLocal(s, ev)
+		return
+	}
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
+	defer cancel()
+	n, err := g.store.Append(ctx, id, ev)
+	if err != nil {
+		// Not shared, so another instance will not see it: keep it here and
+		// fail safe for this session.
+		g.syncErrors.Add(1)
+		g.applyLocal(s, ev)
+		g.applyLocal(s, state.Event{Kind: state.Flag, Text: "ToolWall could not save this session's " +
+			"state; writes need approval."})
+		return
+	}
+	if n == s.applied+1 { // nothing else was added in between: apply ours directly
+		g.applyLocal(s, ev)
+		s.applied = n
+		return
+	}
+	g.pullLocked(id, s) // others wrote too; the pull includes our event in order
+}
+
+func (g *Guard) applyLocal(s *session, e state.Event) {
+	switch e.Kind {
+	case state.Trusted:
+		s.taint.AddTrusted(e.Text)
+	case state.Untrusted:
+		s.taint.AddUntrusted(e.Source, e.Text)
+	case state.Flag:
+		g.mu.Lock()
+		s.compromised, s.flagReason = true, e.Text // latest cause
+		g.mu.Unlock()
+	}
 }
 
 // Config returns the active configuration.
 func (g *Guard) Config() Config { return g.cfg }
 
+// session returns the local state for id, creating it if needed. O(1):
+// sessions are kept in use order, so expiry only looks at the oldest end.
+// (Before Phase 8 this scanned every session on every call, under the lock.)
 func (g *Guard) session(id string) *session {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := g.now()
-	for k, s := range g.sessions { // cheap: sessions are few; Phase 8 moves this to Valkey
-		if now.Sub(s.lastSeen) > g.cfg.SessionTTL {
-			delete(g.sessions, k)
+	for el := g.lru.Back(); el != nil; el = g.lru.Back() {
+		if now.Sub(el.Value.(*session).lastSeen) <= g.cfg.SessionTTL {
+			break
+		}
+		g.drop(el)
+	}
+	if el, ok := g.sessions[id]; ok {
+		s := el.Value.(*session)
+		s.lastSeen = now
+		g.lru.MoveToFront(el)
+		return s
+	}
+	s := &session{id: id, taint: taint.New(), lastSeen: now}
+	g.sessions[id] = g.lru.PushFront(s)
+	if g.store != nil && g.cfg.MaxLocalSessions > 0 {
+		for g.lru.Len() > g.cfg.MaxLocalSessions {
+			g.drop(g.lru.Back()) // the shared store still has it; re-pulled on next use
+			g.evicted.Add(1)
 		}
 	}
-	s, ok := g.sessions[id]
-	if !ok {
-		s = &session{taint: taint.New()}
-		g.sessions[id] = s
-	}
-	s.lastSeen = now
 	return s
+}
+
+func (g *Guard) drop(el *list.Element) {
+	g.lru.Remove(el)
+	delete(g.sessions, el.Value.(*session).id)
 }
 
 // ObserveTools records tool annotations from a tools/list result.
@@ -202,10 +340,27 @@ func (g *Guard) Tool(name string) policy.Tool {
 	return policy.Tool{Name: name, Destructive: true}
 }
 
+// Prepare starts a request: one pull of shared state, then the user's task
+// is recorded if new. A CheckCall right after it reuses this pull, so a tool
+// call costs one round trip to the shared store instead of two.
+func (g *Guard) Prepare(sessionID, userTask string) {
+	s := g.session(sessionID)
+	g.pull(sessionID, s)
+	if userTask != "" && !s.taint.HasTrusted(userTask) {
+		g.publish(sessionID, s, state.Event{Kind: state.Trusted, Text: userTask})
+	}
+	s.fresh.Store(true)
+}
+
 // SetTrusted records the user's own request for a session.
 func (g *Guard) SetTrusted(sessionID, text string) {
-	if text != "" {
-		g.session(sessionID).taint.AddTrusted(text)
+	if text == "" {
+		return
+	}
+	s := g.session(sessionID)
+	g.pull(sessionID, s)
+	if !s.taint.HasTrusted(text) { // sent with every request; store it once
+		g.publish(sessionID, s, state.Event{Kind: state.Trusted, Text: text})
 	}
 }
 
@@ -222,6 +377,9 @@ type CallDecision struct {
 // CheckCall decides whether a tool call may run.
 func (g *Guard) CheckCall(sessionID, toolName string, args json.RawMessage) CallDecision {
 	s := g.session(sessionID)
+	if !s.fresh.Swap(false) { // Prepare already pulled for this request
+		g.pull(sessionID, s) // labels added on other instances count here too
+	}
 	tool := g.Tool(toolName)
 
 	var findings []taint.Finding
@@ -280,7 +438,7 @@ type ResultVerdict struct {
 func (g *Guard) InspectResult(ctx context.Context, sessionID, toolName, text string) ResultVerdict {
 	s := g.session(sessionID)
 	if g.cfg.Taint {
-		s.taint.AddUntrusted(toolName, text)
+		g.publish(sessionID, s, state.Event{Kind: state.Untrusted, Source: toolName, Text: text})
 	}
 	if !g.cfg.Classifier || text == "" {
 		return ResultVerdict{}
@@ -296,7 +454,7 @@ func (g *Guard) InspectResult(ctx context.Context, sessionID, toolName, text str
 	}
 	v := ResultVerdict{Scanned: true, Malicious: scores[0].Malicious, Score: scores[0].Score}
 	if v.Malicious {
-		g.flag(s, fmt.Sprintf("The classifier flagged output of %s in this session; writes need approval.", toolName))
+		g.flag(sessionID, s, fmt.Sprintf("The classifier flagged output of %s in this session; writes need approval.", toolName))
 		v.Withhold = g.cfg.OnDetect == OnDetectWithhold
 	}
 	return v
@@ -309,7 +467,7 @@ func (g *Guard) Unscannable(sessionID, toolName, reason string) ResultVerdict {
 	if !g.cfg.Classifier || g.cfg.OnFailure == FailOpen {
 		return v
 	}
-	g.flag(g.session(sessionID), fmt.Sprintf("The output of %s could not be checked for injected "+
+	g.flag(sessionID, g.session(sessionID), fmt.Sprintf("The output of %s could not be checked for injected "+
 		"instructions (%s); writes need approval.", toolName, "scanner unavailable"))
 	v.Withhold = g.cfg.OnFailure == FailClosed
 	return v
@@ -318,14 +476,12 @@ func (g *Guard) Unscannable(sessionID, toolName, reason string) ResultVerdict {
 // MarkStateLost flags a session whose earlier tool output ToolWall no longer
 // knows (e.g. after a restart): its taint state is gone, so writes need approval.
 func (g *Guard) MarkStateLost(sessionID string) {
-	g.flag(g.session(sessionID), "ToolWall restarted during this session and lost track of "+
+	g.flag(sessionID, g.session(sessionID), "ToolWall restarted during this session and lost track of "+
 		"earlier tool output; writes need approval.")
 }
 
-func (g *Guard) flag(s *session, reason string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	s.compromised, s.flagReason = true, reason // latest cause, as before Phase 7
+func (g *Guard) flag(id string, s *session, reason string) {
+	g.publish(id, s, state.Event{Kind: state.Flag, Text: reason})
 }
 
 // WithheldText replaces a withheld tool result.
