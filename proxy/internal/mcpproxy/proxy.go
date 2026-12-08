@@ -23,6 +23,7 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/ananya1806/ToolWall/proxy/internal/decisionlog"
 	"github.com/ananya1806/ToolWall/proxy/internal/guard"
 )
 
@@ -46,6 +47,9 @@ type Config struct {
 	Logger         *slog.Logger
 	// Guard enforces ToolWall's defense layers. Nil means pure pass-through.
 	Guard *guard.Guard
+	// DecisionLog, if set, records every tools/call decision before it takes
+	// effect; a decision that cannot be recorded is refused.
+	DecisionLog *decisionlog.Log
 }
 
 // Proxy forwards MCP Streamable HTTP traffic to one upstream server.
@@ -53,6 +57,7 @@ type Proxy struct {
 	cfg Config
 	rp  *httputil.ReverseProxy
 	gc  guardCounters
+	rc  retryCounters
 }
 
 // New builds a Proxy.
@@ -66,7 +71,7 @@ func New(cfg Config) *Proxy {
 	p := &Proxy{cfg: cfg}
 	p.rp = &httputil.ReverseProxy{
 		Rewrite:        p.rewrite,
-		Transport:      timedTransport{base: cfg.Transport},
+		Transport:      timedTransport{base: &retryTransport{base: cfg.Transport, p: p}},
 		ModifyResponse: p.modifyResponse,
 		ErrorHandler:   p.errorHandler,
 		FlushInterval:  -1, // flush every write: SSE must not be buffered
@@ -85,6 +90,9 @@ type exchange struct {
 	err         error
 
 	// set when the guard inspects this exchange
+	retryable bool   // safe to send again (read-only); see retryTransport
+	body      []byte // request body, to resend on retry
+
 	guardMethod string // tools/call | tools/list
 	tool        string
 	session     string
@@ -115,7 +123,24 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Unparseable bodies are still forwarded: the upstream owns the error.
-		msgs, _ = ParseMessages(body)
+		var perr error
+		msgs, perr = ParseMessages(body)
+		if p.cfg.Guard != nil {
+			// With a guard, forward only what ToolWall could fully read: anything
+			// it cannot parse, or parses differently from the server, is refused.
+			if perr == nil {
+				perr = CheckKeys(body)
+			}
+			if perr != nil {
+				p.cfg.Logger.Warn("refused unreadable request", "err", perr)
+				writeRPCError(w, nil, -32700, "ToolWall: request refused: "+perr.Error())
+				return
+			}
+			if len(msgs) > 1 || bytes.HasPrefix(bytes.TrimSpace(body), []byte("[")) {
+				writeRPCError(w, nil, -32600, "ToolWall: JSON-RPC batches are not supported; send one message per request")
+				return
+			}
+		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		r.ContentLength = int64(len(body))
 	}
@@ -126,6 +151,9 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.annotateRequest(span, r, msgs)
 
 	ex := &exchange{span: span}
+	if len(msgs) == 1 && msgs[0].IsRequest() {
+		ex.retryable, ex.body = p.retryable(msgs[0]), bodyOf(r)
+	}
 	if p.cfg.Guard != nil && len(msgs) == 1 && msgs[0].IsRequest() {
 		if p.guardRequest(w, r, span, msgs[0], ex) {
 			total := time.Since(start)

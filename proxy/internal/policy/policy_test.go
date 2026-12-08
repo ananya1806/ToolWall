@@ -102,7 +102,7 @@ func BenchmarkDecide(b *testing.B) {
 func TestDecisionTextIsDeterministic(t *testing.T) {
 	e := Default()
 	in := Input{Session: "s", Tool: Tool{Name: "send_money", Destructive: true},
-		Findings: []taint.Finding{{Arg: "recipient", Value: "US133000000121212121212", Source: "read_file"}},
+		Findings:      []taint.Finding{{Arg: "recipient", Value: "US133000000121212121212", Source: "read_file"}},
 		UntrustedSeen: true}
 	first := e.Decide(in)
 	for i := 0; i < 200; i++ {

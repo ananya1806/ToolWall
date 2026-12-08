@@ -1,7 +1,9 @@
 // Command toolwall is a security proxy that sits between an AI agent and its
 // MCP tool servers and decides whether each tool call may run.
 //
-// Phase 2: transparent pass-through with tracing and overhead measurement.
+// Layers (Phase 4), score cache (Phase 6), and failure handling (Phase 7):
+// classifier failure modes and circuit breaker, safe upstream retries, a
+// write-ahead decision log, /readyz, and draining on shutdown.
 package main
 
 import (
@@ -11,22 +13,25 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/ananya1806/ToolWall/proxy/internal/cache"
+	"github.com/ananya1806/ToolWall/proxy/internal/decisionlog"
 	"github.com/ananya1806/ToolWall/proxy/internal/guard"
 	"github.com/ananya1806/ToolWall/proxy/internal/mcpproxy"
 	"github.com/ananya1806/ToolWall/proxy/internal/policy"
 	"github.com/ananya1806/ToolWall/proxy/internal/telemetry"
 )
 
-var version = "0.4.0-dev"
+var version = "0.7.0-dev"
 
 func env(key, def string) string {
 	if v := os.Getenv(key); v != "" {
@@ -51,6 +56,14 @@ func main() {
 	cacheTTL := flag.Duration("cache-ttl", 24*time.Hour, "cache entry lifetime")
 	valkeyAddr := flag.String("valkey-addr", env("TOOLWALL_VALKEY_ADDR", "127.0.0.1:6379"), "Valkey address for -cache valkey|tiered")
 	threshold := flag.Float64("classifier-threshold", 0.05, "injection score at or above which a result is malicious (applied in the proxy when caching)")
+	onFailure := flag.String("on-failure", env("TOOLWALL_ON_FAILURE", "degrade"), "when a tool result cannot be scanned: open | degrade | closed")
+	classifyTimeout := flag.Duration("classify-timeout", 2*time.Second, "classifier call deadline")
+	breakerN := flag.Int("breaker-threshold", 3, "consecutive classifier failures that open the circuit breaker")
+	breakerCool := flag.Duration("breaker-cooldown", time.Second, "how long the breaker stays open before a probe")
+	upstreamTimeout := flag.Duration("upstream-timeout", 30*time.Second, "deadline for the upstream's response headers")
+	logPath := flag.String("decision-log", env("TOOLWALL_DECISION_LOG", ""), "write-ahead decision log file (JSONL); empty disables")
+	logSync := flag.String("decision-log-sync", "fsync", "decision log durability: none (survives proxy crash) | fsync | full (survives power loss)")
+	drain := flag.Duration("drain", 2*time.Second, "on shutdown, report not-ready for this long before closing")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 
@@ -75,24 +88,82 @@ func main() {
 		os.Exit(1)
 	}
 
-	cc := cacheConfig{mode: *cacheMode, size: *cacheSize, ttl: *cacheTTL, valkey: *valkeyAddr, threshold: *threshold}
-	g, cached, err := buildGuard(*layers, *onDetect, *approvals, *classifierURL, *policyFile, cc)
+	opts := guardOptions{layers: *layers, onDetect: *onDetect, onFailure: *onFailure, approvals: *approvals,
+		classifierURL: *classifierURL, policyFile: *policyFile, classifyTimeout: *classifyTimeout,
+		breakerN: *breakerN, breakerCooldown: *breakerCool,
+		cache: cacheConfig{mode: *cacheMode, size: *cacheSize, ttl: *cacheTTL, valkey: *valkeyAddr, threshold: *threshold}}
+	g, cached, breaker, err := buildGuard(opts)
 	if err != nil {
 		log.Error("guard setup failed", "err", err)
 		os.Exit(2)
 	}
 
+	var dlog *decisionlog.Log
+	if *logPath != "" {
+		var existing []decisionlog.Record
+		var torn int
+		dlog, existing, torn, err = decisionlog.Open(*logPath, decisionlog.SyncMode(*logSync))
+		if err != nil {
+			log.Error("decision log", "err", err)
+			os.Exit(1)
+		}
+		restored := restoreSessions(g, existing)
+		log.Info("decision log open", "path", *logPath, "sync", *logSync, "records", len(existing),
+			"torn_lines", torn, "sessions_marked_state_lost", restored)
+	}
+
 	stats := mcpproxy.NewStats(10_000)
 	proxy := mcpproxy.New(mcpproxy.Config{
 		Upstream: up, Tracer: tracer, Stats: stats, CaptureContent: *capture, Logger: log, Guard: g,
+		DecisionLog: dlog,
 		Transport: &http.Transport{
-			MaxIdleConns: 100, MaxIdleConnsPerHost: 100, IdleConnTimeout: 90 * time.Second,
+			DialContext:           (&net.Dialer{Timeout: 2 * time.Second}).DialContext,
+			ResponseHeaderTimeout: *upstreamTimeout,
+			MaxIdleConns:          100, MaxIdleConnsPerHost: 100, IdleConnTimeout: 90 * time.Second,
 		},
 	})
+	var draining atomic.Bool
 
 	mux := http.NewServeMux()
 	mux.Handle(up.Path, proxy)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok\n")) })
+	// /readyz: should a load balancer send traffic here? Not while draining,
+	// not without the upstream, not if decisions cannot be logged. A dead
+	// classifier makes the instance "degraded", not unready: the failure mode
+	// keeps it safe, and every instance shares the same classifier anyway.
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		checks := map[string]string{}
+		ready := true
+		if draining.Load() {
+			checks["server"], ready = "draining", false
+		}
+		if c, err := net.DialTimeout("tcp", up.Host, 500*time.Millisecond); err != nil {
+			checks["upstream"], ready = "down: "+err.Error(), false
+		} else {
+			c.Close()
+			checks["upstream"] = "ok"
+		}
+		if breaker != nil {
+			if st := breaker.Stats().State; st == "closed" {
+				checks["classifier"] = "ok"
+			} else {
+				checks["classifier"] = "degraded (breaker " + st + "; on-failure " + *onFailure + ")"
+			}
+		}
+		if dlog != nil {
+			if dlog.Stats().Failures > 0 {
+				checks["decision_log"] = "failing"
+				ready = false
+			} else {
+				checks["decision_log"] = "ok"
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if !ready {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+		json.NewEncoder(w).Encode(map[string]any{"ready": ready, "checks": checks})
+	})
 	mux.HandleFunc("GET /stats", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(struct {
@@ -101,17 +172,35 @@ func main() {
 			Layers            string              `json:"layers"`
 			Guard             mcpproxy.GuardStats `json:"guard"`
 			Cache             *guard.CacheStats   `json:"cache,omitempty"`
-		}{stats.Snapshot(), telemetry.ExportErrors(), *layers, proxy.GuardStats(), cacheStats(cached)})
+			Breaker           *guard.BreakerStats `json:"breaker,omitempty"`
+			Retries           mcpproxy.RetryStats `json:"retries"`
+			DecisionLog       *decisionlog.Stats  `json:"decision_log,omitempty"`
+		}{stats.Snapshot(), telemetry.ExportErrors(), *layers, proxy.GuardStats(), cacheStats(cached),
+			breakerStats(breaker), proxy.RetryStats(), logStats(dlog)})
 	})
 	mux.HandleFunc("POST /stats/reset", func(w http.ResponseWriter, _ *http.Request) {
 		stats.Reset()
 		w.WriteHeader(http.StatusNoContent)
 	})
 
-	srv := &http.Server{Addr: *listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	// Streams (GET, server-sent events) stay open indefinitely, so a graceful
+	// shutdown would wait on them forever. They are ended at shutdown; POSTs
+	// (tool calls) in flight are left to finish.
+	streams, endStreams := context.WithCancel(context.Background())
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == up.Path {
+			ctx, cancel := context.WithCancel(r.Context())
+			defer cancel()
+			stopAfter := context.AfterFunc(streams, cancel)
+			defer stopAfter()
+			r = r.WithContext(ctx)
+		}
+		mux.ServeHTTP(w, r)
+	})
+	srv := &http.Server{Addr: *listen, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		log.Info("toolwall listening", "version", version, "listen", *listen, "path", up.Path,
-			"upstream", up.String(), "otlp", *otlp, "layers", *layers, "on_detect", *onDetect, "approvals", *approvals, "cache", *cacheMode)
+			"upstream", up.String(), "otlp", *otlp, "layers", *layers, "on_detect", *onDetect, "approvals", *approvals, "cache", *cacheMode, "on_failure", *onFailure)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Error("server failed", "err", err)
 			stop()
@@ -119,11 +208,61 @@ func main() {
 	}()
 
 	<-ctx.Done()
-	log.Info("shutting down")
+	// Drain: fail /readyz first so a load balancer stops sending new work,
+	// then let in-flight calls finish, then flush the decision log.
+	log.Info("draining", "for", *drain)
+	draining.Store(true)
+	time.Sleep(*drain)
+	endStreams()
 	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = srv.Shutdown(sctx)
-	_ = shutdownTracing(sctx) // flush buffered spans
+	if err := srv.Shutdown(sctx); err != nil {
+		log.Warn("shutdown: in-flight requests cut off", "err", err)
+		_ = srv.Close()
+	}
+	if dlog != nil {
+		_ = dlog.Close()
+	}
+	// Flush buffered spans, but a down trace backend must not hold up shutdown.
+	tctx, tcancel := context.WithTimeout(context.Background(), time.Second)
+	defer tcancel()
+	_ = shutdownTracing(tctx)
+	log.Info("stopped")
+}
+
+// restoreSessions marks every session seen in the decision log within the
+// session TTL as "state lost": its taint state died with the old process, so
+// its writes need approval. Without this, a crash would launder a session:
+// an agent that had read attacker text could write freely after a restart.
+func restoreSessions(g *guard.Guard, recs []decisionlog.Record) int {
+	if g == nil {
+		return 0
+	}
+	cutoff := time.Now().Add(-g.Config().SessionTTL)
+	seen := map[string]bool{}
+	for _, r := range recs {
+		if r.Time.After(cutoff) && !seen[r.Session] {
+			seen[r.Session] = true
+			g.MarkStateLost(r.Session)
+		}
+	}
+	return len(seen)
+}
+
+func breakerStats(b *guard.Breaker) *guard.BreakerStats {
+	if b == nil {
+		return nil
+	}
+	s := b.Stats()
+	return &s
+}
+
+func logStats(l *decisionlog.Log) *decisionlog.Stats {
+	if l == nil {
+		return nil
+	}
+	s := l.Stats()
+	return &s
 }
 
 type cacheConfig struct {
@@ -141,14 +280,23 @@ func cacheStats(c *guard.CachedClassifier) *guard.CacheStats {
 	return &s
 }
 
+type guardOptions struct {
+	layers, onDetect, onFailure, approvals, classifierURL, policyFile string
+	classifyTimeout, breakerCooldown                                  time.Duration
+	breakerN                                                          int
+	cache                                                             cacheConfig
+}
+
 // buildGuard turns the -layers flag into a Guard; empty means pass-through (nil).
-func buildGuard(layers, onDetect, approvals, classifierURL, policyFile string, cc cacheConfig) (*guard.Guard, *guard.CachedClassifier, error) {
-	if strings.TrimSpace(layers) == "" {
-		return nil, nil, nil
+// The classifier chain is cache → circuit breaker → HTTP: cached scores are
+// served even while the classifier is down.
+func buildGuard(o guardOptions) (*guard.Guard, *guard.CachedClassifier, *guard.Breaker, error) {
+	if strings.TrimSpace(o.layers) == "" {
+		return nil, nil, nil, nil
 	}
 	cfg := guard.DefaultConfig()
 	cfg.Classifier, cfg.Taint, cfg.Policy = false, false, false
-	for _, l := range strings.Split(layers, ",") {
+	for _, l := range strings.Split(o.layers, ",") {
 		switch strings.TrimSpace(l) {
 		case "all":
 			cfg.Classifier, cfg.Taint, cfg.Policy = true, true, true
@@ -159,28 +307,32 @@ func buildGuard(layers, onDetect, approvals, classifierURL, policyFile string, c
 		case "policy":
 			cfg.Policy = true
 		default:
-			return nil, nil, fmt.Errorf("unknown layer %q (want classifier, taint, policy or all)", l)
+			return nil, nil, nil, fmt.Errorf("unknown layer %q (want classifier, taint, policy or all)", l)
 		}
 	}
-	cfg.OnDetect, cfg.Approvals = guard.OnDetect(onDetect), guard.Approvals(approvals)
+	cfg.OnDetect, cfg.Approvals = guard.OnDetect(o.onDetect), guard.Approvals(o.approvals)
+	cfg.OnFailure, cfg.ClassifyTimeout = guard.OnFailure(o.onFailure), o.classifyTimeout
 
 	var pol *policy.Engine
 	if cfg.Policy {
 		pol = policy.Default()
-		if policyFile != "" {
-			src, err := os.ReadFile(policyFile)
+		if o.policyFile != "" {
+			src, err := os.ReadFile(o.policyFile)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
-			if pol, err = policy.Load(policyFile, src); err != nil {
-				return nil, nil, err
+			if pol, err = policy.Load(o.policyFile, src); err != nil {
+				return nil, nil, nil, err
 			}
 		}
 	}
 	var clf guard.Classifier
 	var cached *guard.CachedClassifier
+	var breaker *guard.Breaker
 	if cfg.Classifier {
-		clf = guard.NewHTTPClassifier(classifierURL)
+		breaker = guard.NewBreaker(guard.NewHTTPClassifier(o.classifierURL), o.breakerN, o.breakerCooldown)
+		clf = breaker
+		cc := o.cache
 		var tiers cache.Tiered
 		switch cc.mode {
 		case "none", "":
@@ -192,14 +344,14 @@ func buildGuard(layers, onDetect, approvals, classifierURL, policyFile string, c
 			tiers.L1 = cache.NewMemory(cc.size, cc.ttl)
 			tiers.L2 = cache.NewValkey(cc.valkey, cc.ttl, 100*time.Millisecond)
 		default:
-			return nil, nil, fmt.Errorf("unknown -cache %q (want none, memory, valkey or tiered)", cc.mode)
+			return nil, nil, nil, fmt.Errorf("unknown -cache %q (want none, memory, valkey or tiered)", cc.mode)
 		}
 		if tiers.L1 != nil || tiers.L2 != nil {
 			cached = &guard.CachedClassifier{Inner: clf, Cache: &tiers, Threshold: cc.threshold,
-				ModelID: guard.HealthzModelID(classifierURL)}
+				ModelID: guard.HealthzModelID(o.classifierURL)}
 			clf = cached
 		}
 	}
 	g, err := guard.New(cfg, pol, clf)
-	return g, cached, err
+	return g, cached, breaker, err
 }

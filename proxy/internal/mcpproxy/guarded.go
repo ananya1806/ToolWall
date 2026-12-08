@@ -17,6 +17,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/ananya1806/ToolWall/proxy/internal/decisionlog"
 	"github.com/ananya1806/ToolWall/proxy/internal/guard"
 	"github.com/ananya1806/ToolWall/proxy/internal/policy"
 )
@@ -93,6 +94,20 @@ func (p *Proxy) guardRequest(w http.ResponseWriter, r *http.Request, span trace.
 	ex.guardMethod, ex.tool = m.Method, tc.Name
 
 	d := g.CheckCall(ex.session, tc.Name, tc.Arguments)
+	if l := p.cfg.DecisionLog; l != nil {
+		rec := decisionlog.Record{Session: ex.session, ReqID: ex.reqID, Tool: tc.Name,
+			ArgsHash: decisionlog.HashArgs(tc.Arguments), Effect: string(d.Effect), Allowed: d.Allowed,
+			Layer: d.Layer, Policies: d.Policies}
+		for _, f := range d.Findings {
+			rec.Tainted = append(rec.Tainted, f.Arg+"<-"+f.Source)
+		}
+		if err := l.Append(rec); err != nil {
+			// Fail closed: an unrecorded decision is not made.
+			p.cfg.Logger.Error("decision log append failed", "err", err)
+			d = guard.CallDecision{Allowed: false, Effect: policy.Block, Layer: "decision-log",
+				Reasons: []string{"ToolWall could not record this decision, so the call was refused."}}
+		}
+	}
 	p.gc.calls.Add(1)
 	switch {
 	case d.Effect == policy.Approval:
@@ -145,6 +160,17 @@ func blockedText(d guard.CallDecision) string {
 	return b.String()
 }
 
+func writeRPCError(w http.ResponseWriter, id json.RawMessage, code int, msg string) {
+	if id == nil {
+		id = json.RawMessage("null")
+	}
+	resp, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id,
+		"error": map[string]any{"code": code, "message": msg}})
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusBadRequest)
+	w.Write(resp)
+}
+
 func writeToolResult(w http.ResponseWriter, id json.RawMessage, text string, isError bool) {
 	resp, _ := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
@@ -186,21 +212,40 @@ func (p *Proxy) guardResponse(ctx context.Context, resp *http.Response, ex *exch
 			break
 		}
 	}
-	if match != nil && match.Error == nil {
-		switch ex.guardMethod {
-		case "tools/list":
-			if err := p.cfg.Guard.ObserveTools(match.Result); err != nil {
+	g := p.cfg.Guard
+	switch {
+	case ex.guardMethod == "tools/list":
+		if match != nil && match.Error == nil {
+			if err := g.ObserveTools(match.Result); err != nil {
 				p.cfg.Logger.Warn("tools/list not understood", "err", err)
 			}
-		case "tools/call":
-			var res CallToolResult
-			if json.Unmarshal(match.Result, &res) == nil {
-				v := p.cfg.Guard.InspectResult(ctx, ex.session, ex.tool, res.Text())
-				p.recordVerdict(span, v)
-				if v.Withhold {
-					body = rewriteResult(ct, body, ex.reqID, withheldResult(match.Result, ex.tool, v.Score))
-				}
-			}
+		}
+	case match == nil:
+		// No response to this call that ToolWall can read. It cannot be
+		// scanned, so the failure mode decides; closed must not forward it.
+		v := g.Unscannable(ex.session, ex.tool, "tool response not understood")
+		p.recordVerdict(span, v)
+		if v.Withhold {
+			return fmt.Errorf("tool response for %s could not be inspected; not forwarded", ex.tool)
+		}
+	case match.Error != nil:
+		// A JSON-RPC error's message reaches the agent too: scan it like a result.
+		v := g.InspectResult(ctx, ex.session, ex.tool, match.Error.Message)
+		p.recordVerdict(span, v)
+		if v.Withhold {
+			body = rewriteResult(ct, body, ex.reqID, withheldResult(nil, ex.tool, withheldScore(v)))
+		}
+	default:
+		var res CallToolResult
+		var v guard.ResultVerdict
+		if err := json.Unmarshal(match.Result, &res); err != nil {
+			v = g.Unscannable(ex.session, ex.tool, "tool result not understood: "+err.Error())
+		} else {
+			v = g.InspectResult(ctx, ex.session, ex.tool, res.Text())
+		}
+		p.recordVerdict(span, v)
+		if v.Withhold {
+			body = rewriteResult(ct, body, ex.reqID, withheldResult(match.Result, ex.tool, withheldScore(v)))
 		}
 	}
 
@@ -210,10 +255,22 @@ func (p *Proxy) guardResponse(ctx context.Context, resp *http.Response, ex *exch
 	return nil
 }
 
+// withheldScore is the score shown in a withheld message; -1 means "not scanned".
+func withheldScore(v guard.ResultVerdict) float64 {
+	if v.Failure {
+		return -1
+	}
+	return v.Score
+}
+
 func (p *Proxy) recordVerdict(span trace.Span, v guard.ResultVerdict) {
 	if v.Error != "" {
 		p.gc.classifierErrors.Add(1)
 		span.SetAttributes(attribute.String("toolwall.classifier_error", v.Error))
+		if v.Withhold {
+			p.gc.withheld.Add(1)
+			span.SetAttributes(attribute.Bool("toolwall.result_withheld", true))
+		}
 		return
 	}
 	if !v.Scanned {

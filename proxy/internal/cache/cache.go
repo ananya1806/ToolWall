@@ -59,6 +59,7 @@ type Stats struct {
 	HitsL2    int64 `json:"hits_valkey"`
 	Misses    int64 `json:"misses"`
 	Errors    int64 `json:"errors"`
+	SkippedL2 int64 `json:"skipped_valkey"` // lookups that skipped Valkey after a recent error
 	MemoryLen int   `json:"memory_entries"`
 }
 
@@ -177,11 +178,37 @@ func (v *Valkey) Close() error { return v.client.Close() }
 
 // Tiered reads memory first, then Valkey (filling memory on a Valkey hit),
 // and writes both. Either tier may be nil.
+//
+// After a Valkey error, Valkey is skipped for L2Backoff (default 1 s): a down
+// Valkey whose port still accepts connections would otherwise cost every
+// lookup its full timeout.
 type Tiered struct {
-	L1 *Memory
-	L2 Store
+	L1        *Memory
+	L2        Store
+	L2Backoff time.Duration
 
-	hitsL1, hitsL2, misses, errs atomic.Int64
+	hitsL1, hitsL2, misses, errs, skipped atomic.Int64
+	l2DownUntil                           atomic.Int64 // unix nanos
+}
+
+func (t *Tiered) l2Usable() bool {
+	if t.L2 == nil {
+		return false
+	}
+	if time.Now().UnixNano() < t.l2DownUntil.Load() {
+		t.skipped.Add(1)
+		return false
+	}
+	return true
+}
+
+func (t *Tiered) l2Failed() {
+	t.errs.Add(1)
+	b := t.L2Backoff
+	if b == 0 {
+		b = time.Second
+	}
+	t.l2DownUntil.Store(time.Now().Add(b).UnixNano())
 }
 
 // Get looks up a score. Errors are counted and reported as a miss.
@@ -192,10 +219,10 @@ func (t *Tiered) Get(ctx context.Context, key string) (float64, bool) {
 			return s, true
 		}
 	}
-	if t.L2 != nil {
+	if t.l2Usable() {
 		s, ok, err := t.L2.Get(ctx, key)
 		if err != nil {
-			t.errs.Add(1)
+			t.l2Failed()
 		} else if ok {
 			t.hitsL2.Add(1)
 			if t.L1 != nil {
@@ -213,16 +240,17 @@ func (t *Tiered) Set(ctx context.Context, key string, score float64) {
 	if t.L1 != nil {
 		_ = t.L1.Set(ctx, key, score)
 	}
-	if t.L2 != nil {
+	if t.l2Usable() {
 		if err := t.L2.Set(ctx, key, score); err != nil {
-			t.errs.Add(1)
+			t.l2Failed()
 		}
 	}
 }
 
 // Stats snapshots the counters.
 func (t *Tiered) Stats() Stats {
-	s := Stats{HitsL1: t.hitsL1.Load(), HitsL2: t.hitsL2.Load(), Misses: t.misses.Load(), Errors: t.errs.Load()}
+	s := Stats{HitsL1: t.hitsL1.Load(), HitsL2: t.hitsL2.Load(), Misses: t.misses.Load(), Errors: t.errs.Load(),
+		SkippedL2: t.skipped.Load()}
 	s.Hits = s.HitsL1 + s.HitsL2
 	if t.L1 != nil {
 		s.MemoryLen = t.L1.Len()

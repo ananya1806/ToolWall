@@ -73,7 +73,8 @@ func TestTieredSurvivesL2Failure(t *testing.T) {
 		t.Fatal("memory tier must keep working when Valkey is down")
 	}
 	st := tc.Stats()
-	if st.Errors != 2 || st.HitsL1 != 1 || st.Misses != 1 {
+	// The Get fails on Valkey; the Set right after skips it (backoff).
+	if st.Errors != 1 || st.SkippedL2 != 1 || st.HitsL1 != 1 || st.Misses != 1 {
 		t.Fatalf("stats = %+v", st)
 	}
 }

@@ -1,0 +1,54 @@
+[
+ {
+  "fault": "down",
+  "breaker": false,
+  "outage_s": 10,
+  "calls_in_outage": 3237,
+  "outage_p50_ms": 3.205,
+  "outage_p95_ms": 6.692,
+  "writes_after_unscanned_read": 3237,
+  "writes_allowed": 0,
+  "recovery_ms": 15.339,
+  "breaker_opens": 0,
+  "classifier_errors": 3237
+ },
+ {
+  "fault": "down",
+  "breaker": true,
+  "outage_s": 10,
+  "calls_in_outage": 3330,
+  "outage_p50_ms": 2.361,
+  "outage_p95_ms": 5.885,
+  "writes_after_unscanned_read": 3330,
+  "writes_allowed": 0,
+  "recovery_ms": 147.539,
+  "breaker_opens": 10,
+  "classifier_errors": 3380
+ },
+ {
+  "fault": "hang",
+  "breaker": false,
+  "outage_s": 10,
+  "calls_in_outage": 40,
+  "outage_p50_ms": 2004.571,
+  "outage_p95_ms": 2006.352,
+  "writes_after_unscanned_read": 32,
+  "writes_allowed": 0,
+  "recovery_ms": 139.222,
+  "breaker_opens": 0,
+  "classifier_errors": 40
+ },
+ {
+  "fault": "hang",
+  "breaker": true,
+  "outage_s": 10,
+  "calls_in_outage": 2430,
+  "outage_p50_ms": 2.668,
+  "outage_p95_ms": 5.508,
+  "writes_after_unscanned_read": 2428,
+  "writes_allowed": 0,
+  "recovery_ms": 2037.972,
+  "breaker_opens": 4,
+  "classifier_errors": 3118
+ }
+]

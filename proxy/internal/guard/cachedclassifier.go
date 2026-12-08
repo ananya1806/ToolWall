@@ -27,8 +27,9 @@ type CachedClassifier struct {
 	Threshold float64
 	ModelID   func(ctx context.Context) (string, error)
 
-	idMu sync.Mutex
-	id   string
+	idMu    sync.Mutex
+	id      string
+	idRetry time.Time // after a failed identity lookup, do not retry before this
 
 	flMu     sync.Mutex
 	inflight map[string]*call
@@ -56,8 +57,12 @@ func (c *CachedClassifier) modelID(ctx context.Context) (string, error) {
 	if c.id != "" {
 		return c.id, nil
 	}
+	if time.Now().Before(c.idRetry) {
+		return "", fmt.Errorf("classifier identity unknown")
+	}
 	id, err := c.ModelID(ctx)
 	if err != nil {
+		c.idRetry = time.Now().Add(time.Second) // a dead classifier must not cost every call a lookup
 		return "", err
 	}
 	c.id = id

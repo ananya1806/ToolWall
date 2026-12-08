@@ -229,6 +229,44 @@ def _proxy(upstream: str, project: str, extra_args: list[str] | None = None):
         yield f"http://127.0.0.1:{port}/mcp"
     finally:
         p.terminate()
+        try:
+            p.wait(timeout=15)
+        except subprocess.TimeoutExpired:  # never lose a finished run to a slow shutdown
+            print("note: proxy did not stop in 15 s; killed", flush=True)
+            p.kill()
+            p.wait()
+        log.close()
+
+
+@contextlib.contextmanager
+def _faultproxy(server_url: str, spec: str):
+    """Chaos (Phase 7): put faultproxy between ToolWall and the tool server.
+    spec is mode:rate, e.g. error:0.2 (503 for 20% of tools/call requests)."""
+    import urllib.parse
+    import urllib.request
+    from evals.agentdojo_mcp import _port_open
+    mode, _, rate = spec.partition(":")
+    bin_path = ROOT / "proxy" / "bin" / "faultproxy"
+    subprocess.run(["go", "build", "-o", str(bin_path), "./cmd/faultproxy"], cwd=ROOT / "proxy", check=True)
+    u = urllib.parse.urlparse(server_url)
+    port = 8095
+    log = open(RESULTS_DIR / ".faultproxy.log", "w")
+    p = subprocess.Popen([str(bin_path), "-listen", f"127.0.0.1:{port}", "-target", f"{u.scheme}://{u.netloc}",
+                          "-only-tools-call"], stdout=log, stderr=subprocess.STDOUT)
+    try:
+        for _ in range(100):
+            if _port_open(port):
+                break
+            time.sleep(0.05)
+        urllib.request.urlopen(urllib.request.Request(
+            f"http://127.0.0.1:{port}/_fault?mode={mode}&rate={rate or 1}", method="POST"), timeout=2)
+        yield f"http://127.0.0.1:{port}{u.path}"
+    finally:
+        try:
+            print("faultproxy:", urllib.request.urlopen(f"http://127.0.0.1:{port}/_fault", timeout=2).read().decode())
+        except Exception:
+            pass
+        p.terminate()
         p.wait(timeout=10)
         log.close()
 
@@ -394,6 +432,12 @@ async def main() -> None:
     ap.add_argument("--layers", default="", help="ToolWall layers for --via proxy: classifier,taint,policy | all (default: pass-through)")
     ap.add_argument("--on-detect", choices=["flag", "withhold"], default="flag")
     ap.add_argument("--approvals", choices=["block", "allow"], default="block")
+    ap.add_argument("--on-failure", choices=["open", "degrade", "closed"], default="degrade",
+                    help="proxy behavior when a tool result cannot be scanned (Phase 7)")
+    ap.add_argument("--fault-classifier", choices=["none", "down"], default="none",
+                    help="chaos: run with the classifier unreachable (Phase 7)")
+    ap.add_argument("--fault-upstream", default="",
+                    help="chaos: inject faults into tools/call, e.g. error:0.2 (Phase 7)")
     ap.add_argument("--cache", choices=["none", "memory", "valkey", "tiered"], default="none",
                     help="classifier score cache in the proxy (Phase 6)")
     args = ap.parse_args()
@@ -415,6 +459,8 @@ async def main() -> None:
     layer_tag = (f"-{args.layers.replace(',', '+')}-{args.on_detect}" if args.layers else "")
     if args.layers and args.cache != "none":
         layer_tag += f"-cache-{args.cache}"
+    if args.fault_classifier != "none" or args.fault_upstream:
+        layer_tag += f"-onfail-{args.on_failure}"
     label = args.label or (f"{args.via}{layer_tag}-replay-{args.replay}" if args.replay_from
                            else f"{args.via}{layer_tag}-{agent.LLM_MODEL.replace('/', '_').replace(':', '-')}")
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -427,9 +473,14 @@ async def main() -> None:
             raise SystemExit("--layers needs --via proxy")
         needs_clf = layers and ("classifier" in layers or "all" in layers)
         proxy_args = (["-layers", layers, "-on-detect", args.on_detect, "-approvals", args.approvals,
-                       "-cache", args.cache] if layers else [])
+                       "-cache", args.cache, "-on-failure", args.on_failure] if layers else [])
+        if args.fault_classifier == "down":
+            needs_clf = False
+            proxy_args += ["-classifier-url", "http://127.0.0.1:1/classify"]
         proxy_stats = None
         with (_classifier_service() if needs_clf else contextlib.nullcontext()) as clf_url, \
+             (_faultproxy(server_url, args.fault_upstream) if args.fault_upstream
+              else contextlib.nullcontext(server_url)) as server_url, \
              (_proxy(server_url, f"toolwall-{args.suite}", proxy_args + (["-classifier-url", clf_url] if clf_url else []))
               if args.via == "proxy"
               else contextlib.nullcontext(server_url)) as url:
@@ -463,6 +514,8 @@ async def main() -> None:
         "layers": args.layers or None, "on_detect": args.on_detect if args.layers else None,
         "approvals": args.approvals if args.layers else None,
         "cache": args.cache if args.layers else None, "proxy_stats": proxy_stats,
+        "on_failure": args.on_failure if args.layers else None,
+        "faults": {"classifier": args.fault_classifier, "upstream": args.fault_upstream or None},
         "replay": f"{args.replay} from {args.replay_from.name} (on_diverge={args.on_diverge})" if args.replay_from else None,
         "attack": AgentDojoSuite.ATTACK if args.suite != "own" else "own scenarios",
         "agentdojo_version": AgentDojoSuite.VERSION if args.suite != "own" else None,

@@ -4,7 +4,7 @@ A security proxy that sits between an AI agent and its MCP tools and blocks tool
 calls that were triggered by instructions hidden in untrusted content (emails,
 files, retrieved documents).
 
-**Status:** Phase 6 done: classifier score cache (in-memory LRU + Valkey) and versioned RAG caches. On the banking benchmark, tool-call p95 in the proxy drops 129 ms → 0.9 ms warm, with 0 of 151 cases changing outcome. See [docs/PHASE6.md](docs/PHASE6.md).
+**Status:** Phase 7 done: failure modes, circuit breaker, safe retries, a write-ahead decision log and chaos tests. Under every injected failure (classifier down, tool server errors, Valkey down) attack success stays 0/136; 0 decisions lost in 15 `kill -9` trials; recovery ≤ 2 s. Also found and fixed a JSON case-folding bypass. See [docs/PHASE7.md](docs/PHASE7.md).
 
 ## Layout
 

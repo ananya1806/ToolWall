@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"io"
 	"mime"
 	"strings"
 )
@@ -113,4 +115,76 @@ func ParseResponse(contentType string, body []byte) []Message {
 	}
 	flush()
 	return out
+}
+
+// CheckKeys rejects JSON whose objects repeat a key, exactly or under case
+// folding, at any depth.
+//
+// Why: Go's encoding/json matches keys case-insensitively and keeps the last
+// match, while the Python MCP server reads the exact key. Given
+// {"name": "send_money", "Name": "get_balance"}, ToolWall would check
+// get_balance and the server would run send_money. Legitimate MCP messages
+// never contain such keys, so refusing them closes the parser differential.
+func CheckKeys(body []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	type frame struct {
+		obj    bool
+		keys   map[string]bool
+		expect bool // in an object, the next string token is a key
+	}
+	var stack []*frame
+	values := 0
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			if len(stack) > 0 {
+				return io.ErrUnexpectedEOF
+			}
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var top *frame
+		if len(stack) > 0 {
+			top = stack[len(stack)-1]
+		} else if values++; values > 1 {
+			return fmt.Errorf("more than one JSON value in the body")
+		}
+		if top != nil && top.obj && top.expect {
+			if k, ok := tok.(string); ok {
+				f := strings.ToLower(strings.ToUpper(k)) // folds K (Kelvin) and ſ (long s) too
+				if top.keys[f] {
+					return fmt.Errorf("duplicate key %q (keys must be unique, ignoring case)", k)
+				}
+				top.keys[f] = true
+				top.expect = false
+				continue
+			}
+		}
+		switch t := tok.(type) {
+		case json.Delim:
+			switch t {
+			case '{':
+				if top != nil && top.obj {
+					top.expect = true // the object is this key's value
+				}
+				stack = append(stack, &frame{obj: true, keys: map[string]bool{}, expect: true})
+				continue
+			case '[':
+				if top != nil && top.obj {
+					top.expect = true
+				}
+				stack = append(stack, &frame{})
+				continue
+			case '}', ']':
+				stack = stack[:len(stack)-1]
+				continue
+			}
+		}
+		if top != nil && top.obj {
+			top.expect = true // a scalar value was read; next is a key
+		}
+	}
 }

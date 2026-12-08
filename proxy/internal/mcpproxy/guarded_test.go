@@ -64,11 +64,16 @@ func (f *fakeMCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func guardedProxy(t *testing.T, cfg guard.Config) (*httptest.Server, *fakeMCP, *Proxy) {
 	t.Helper()
+	return guardedProxyWith(t, cfg, stubClassifier{})
+}
+
+func guardedProxyWith(t *testing.T, cfg guard.Config, clf guard.Classifier) (*httptest.Server, *fakeMCP, *Proxy) {
+	t.Helper()
 	fake := &fakeMCP{}
 	up := httptest.NewServer(fake)
 	t.Cleanup(up.Close)
 	u, _ := url.Parse(up.URL + "/mcp")
-	g, err := guard.New(cfg, policy.Default(), stubClassifier{})
+	g, err := guard.New(cfg, policy.Default(), clf)
 	if err != nil {
 		t.Fatal(err)
 	}
