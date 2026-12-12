@@ -40,22 +40,17 @@ The user asks:
 
 ```mermaid
 flowchart LR
-    U([User task]) --> A[Agent<br/>qwen3-4b]
-    A -- "MCP tools/call<br/>+ user task header" --> TW
-    subgraph TW [ToolWall · Go]
+    A["AI agent"] -->|"tool call +<br/>user's task"| T
+    subgraph W["ToolWall · Go proxy"]
         direction TB
-        P[Parse strictly<br/>refuse batches, case-folded keys] --> G{Guard}
-        G -->|taint| T[Which argument values<br/>came from tool output?]
-        G -->|policy| C[Cedar rules over<br/>tool annotations + taint]
-        G --> L[(Write-ahead<br/>decision log)]
+        T["1 · Taint tracking<br/>argument copied<br/>from tool output?"] --> C["2 · Cedar policy<br/>allow · approve · block"]
+        P["3 · Prompt Guard 2<br/>injected instructions<br/>in the result?"]
     end
-    TW -- allowed --> S[MCP tool servers<br/>email · files · payments · docs]
-    S -- result --> TW
-    TW -- "scan result" --> PG[Prompt Guard 2<br/>classifier service]
-    PG -.-> K[(Score cache<br/>memory + Valkey)]
-    TW -. "session state" .-> V[(Valkey<br/>shared taint labels)]
-    TW -. traces .-> PX[Phoenix]
-    TW -- "result, or why it was stopped" --> A
+    C -->|"allowed calls only"| S["MCP tool servers<br/>email · files<br/>payments · docs"]
+    S -->|"result"| P
+    P -->|"result, or why<br/>it was stopped"| A
+    W -.- V[("Valkey: shared session<br/>state + score cache")]
+    W -.- L[("Write-ahead<br/>decision log")]
 ```
 
 | Layer | Catches | Cost |
